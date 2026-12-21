@@ -11,6 +11,9 @@ dependencies = [
     "alembic>=1.14",
     "psycopg[binary]>=3.2",
     "uvicorn[standard]>=0.34",
+    "pwdlib[argon2]>=0.4.2",
+    "pyjwt>=2.15.1",
+    "email-validator>=2.4.0",
 ]
 
 [dependency-groups]
