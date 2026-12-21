@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.db.models import Base, Diet, User
 from app.db.session import get_db
 from app.main import app
+from app.api.routes.eval import DEMO_DELIVERY_COORDINATES
 
 
 TEST_SECRET = "test-secret-key-long-enough-for-hmac-sha256-12345"
@@ -135,6 +136,23 @@ def test_evaluator_token_creates_a_fresh_user_and_authenticates_as_them(auth_cli
         assert user is not None
         assert user.address is None
         assert user.password_hash is None
+        assert float(user.delivery_latitude) == DEMO_DELIVERY_COORDINATES["bengaluru"][0]
+
+
+@pytest.mark.parametrize("city", ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"])
+def test_evaluator_city_coordinates_are_deterministic(auth_client, city: str) -> None:
+    client, session_factory = auth_client
+    payload = evaluator_payload()
+    payload["city"] = city
+    first = client.post("/api/eval/token", json=payload)
+    second = client.post("/api/eval/token", json=payload)
+    assert first.status_code == second.status_code == 200
+    assert set(first.json()) == {"token"}
+    with session_factory() as session:
+        users = session.scalars(select(User).order_by(User.created_at, User.id)).all()
+        expected = DEMO_DELIVERY_COORDINATES[city.casefold()]
+        assert len(users) == 2
+        assert [(float(user.delivery_latitude), float(user.delivery_longitude)) for user in users] == [expected, expected]
 
 
 @pytest.mark.parametrize(

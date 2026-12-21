@@ -61,8 +61,17 @@ class OrderResponse(BaseModel):
     status: OrderStatus
     delivery_address: str
     total_amount: Decimal
+    eta_minutes: int | None
+    eta_available: bool
     items: list[OrderItemResponse]
 
     @field_serializer("total_amount")
     def serialize_decimal(self, value: Decimal) -> float:
         return float(value)
+
+
+class OrderTrackingResponse(BaseModel):
+    id: UUID
+    status: OrderStatus
+    eta_minutes: int | None
+    eta_available: bool

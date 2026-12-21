@@ -177,6 +177,8 @@ def test_order_placement_creates_order_snapshots_and_clears_cart(order_client) -
     assert body["total_amount"] == 20.5
     assert body["items"][0]["dish_name"] == "Test Dosa"
     assert body["items"][0]["unit_price"] == 10.25
+    assert body["eta_minutes"] is None
+    assert body["eta_available"] is False
     assert client.get("/api/cart", headers=_auth(token_a)).json()["items"] == []
     with session_factory() as session:
         order = session.scalar(select(Order))
@@ -187,6 +189,100 @@ def test_order_placement_creates_order_snapshots_and_clears_cart(order_client) -
         assert item is not None
         assert item.unit_price == Decimal("10.25")
         assert session.scalar(select(func.count()).select_from(CartItem)) == 0
+
+
+def test_order_placement_calculates_single_restaurant_eta(order_client) -> None:
+    client, session_factory, token_a, _ = order_client
+    with session_factory() as session:
+        user = session.scalar(select(User).where(User.city == "Pune"))
+        assert user is not None
+        user.delivery_latitude = Decimal("18.520400")
+        user.delivery_longitude = Decimal("73.856700")
+        session.commit()
+    _put_item(client, token_a, "D0001", 1)
+    preview = _preview(client, token_a)
+    response = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
+    assert response.status_code == 201
+    assert response.json()["eta_minutes"] == 15
+    assert response.json()["eta_available"] is True
+    with session_factory() as session:
+        order = session.scalar(select(Order))
+        assert order is not None and order.eta_minutes == 15
+
+
+def test_multi_restaurant_order_eta_is_maximum_group_eta(order_client) -> None:
+    client, session_factory, token_a, _ = order_client
+    with session_factory() as session:
+        user = session.scalar(select(User).where(User.city == "Pune"))
+        assert user is not None
+        user.delivery_latitude = Decimal("18.520400")
+        user.delivery_longitude = Decimal("73.856700")
+        session.add(Restaurant(
+            id="R002", name="Far Restaurant", city="Mumbai", cuisine="Indian", description="Test",
+            latitude=Decimal("19.076000"), longitude=Decimal("72.877700"), rating=Decimal("4.0"),
+            open_hours="all day", is_open=True, price_band=2,
+        ))
+        session.flush()
+        session.add(Dish(
+            id="D0003", restaurant_id="R002", name="Far Dish", veg_type="veg", jain_friendly=True,
+            spice_level=2, allergens=[], price=Decimal("5.00"), prep_minutes=20, rating=Decimal("4.0"),
+        ))
+        session.commit()
+    _put_item(client, token_a, "D0001", 1)
+    _put_item(client, token_a, "D0003", 1)
+    preview = _preview(client, token_a)
+    response = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
+    assert response.status_code == 201
+    # Mumbai distance dominates, with its 20 minute prep estimate.
+    assert response.json()["eta_minutes"] > 20
+
+
+def test_order_history_detail_tracking_cancel_and_advance_are_owner_scoped(order_client) -> None:
+    client, _, token_a, token_b = order_client
+    _put_item(client, token_a)
+    preview = _preview(client, token_a)
+    placed = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
+    order_id = placed.json()["id"]
+
+    assert len(client.get("/api/orders", headers=_auth(token_a)).json()) == 1
+    assert client.get(f"/api/orders/{order_id}", headers=_auth(token_a)).status_code == 200
+    assert client.get(f"/api/orders/{order_id}/track", headers=_auth(token_a)).json()["status"] == "PLACED"
+    assert client.get("/api/orders", headers=_auth(token_b)).json() == []
+    assert client.get(f"/api/orders/{order_id}", headers=_auth(token_b)).status_code == 404
+    assert client.get(f"/api/orders/{order_id}/track", headers=_auth(token_b)).status_code == 404
+    assert client.post(f"/api/orders/{order_id}/advance", headers=_auth(token_b)).status_code == 404
+    assert client.post(f"/api/orders/{order_id}/cancel", headers=_auth(token_a)).json()["status"] == "CANCELLED"
+    assert client.post(f"/api/orders/{order_id}/advance", headers=_auth(token_a)).status_code == 409
+
+
+def test_status_progression_and_cancellation_cutoff(order_client) -> None:
+    client, _, token_a, _ = order_client
+    _put_item(client, token_a)
+    preview = _preview(client, token_a)
+    placed = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
+    order_id = placed.json()["id"]
+
+    statuses = []
+    for _ in range(3):
+        response = client.post(f"/api/orders/{order_id}/advance", headers=_auth(token_a))
+        assert response.status_code == 200
+        statuses.append(response.json()["status"])
+    assert statuses == ["ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY"]
+    assert client.post(f"/api/orders/{order_id}/cancel", headers=_auth(token_a)).status_code == 409
+    delivered = client.post(f"/api/orders/{order_id}/advance", headers=_auth(token_a))
+    assert delivered.json()["status"] == "DELIVERED"
+    assert client.post(f"/api/orders/{order_id}/advance", headers=_auth(token_a)).status_code == 409
+    assert client.post(f"/api/orders/{order_id}/cancel", headers=_auth(token_a)).status_code == 409
+
+
+def test_order_lifecycle_endpoints_require_authentication(order_client) -> None:
+    client, _, _, _ = order_client
+    order_id = uuid.uuid4()
+    assert client.get("/api/orders").status_code == 401
+    assert client.get(f"/api/orders/{order_id}").status_code == 401
+    assert client.get(f"/api/orders/{order_id}/track").status_code == 401
+    assert client.post(f"/api/orders/{order_id}/advance").status_code == 401
+    assert client.post(f"/api/orders/{order_id}/cancel").status_code == 401
 
 
 def test_order_item_price_is_a_historical_snapshot(order_client) -> None:

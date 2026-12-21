@@ -7,22 +7,70 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import delete, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.api.dependencies import get_current_user
 from app.api.order_schemas import (
     OrderItemResponse,
     OrderPreviewResponse,
     OrderResponse,
+    OrderTrackingResponse,
     PlaceOrderRequest,
     PreviewItem,
 )
 from app.core.config import settings
 from app.db.models import Cart, CartItem, Dish, Order, OrderConfirmation, OrderItem, OrderStatus, User
 from app.db.session import get_db
+from app.services.eta import calculate_order_eta
 
 
 router = APIRouter(prefix="/api/orders", tags=["orders"])
+
+STATUS_TRANSITIONS = {
+    OrderStatus.PLACED: OrderStatus.ACCEPTED,
+    OrderStatus.ACCEPTED: OrderStatus.PREPARING,
+    OrderStatus.PREPARING: OrderStatus.OUT_FOR_DELIVERY,
+    OrderStatus.OUT_FOR_DELIVERY: OrderStatus.DELIVERED,
+}
+CANCELLABLE_STATUSES = {
+    OrderStatus.PLACED,
+    OrderStatus.ACCEPTED,
+    OrderStatus.PREPARING,
+}
+
+
+def _as_order_response(order: Order) -> OrderResponse:
+    return OrderResponse(
+        id=order.id,
+        order_number=order.order_number,
+        status=order.status,
+        delivery_address=order.delivery_address,
+        total_amount=order.total_amount,
+        eta_minutes=order.eta_minutes,
+        eta_available=order.eta_minutes is not None,
+        items=[
+            OrderItemResponse(
+                dish_id=item.dish_id,
+                dish_name=item.dish_name,
+                quantity=item.quantity,
+                unit_price=item.unit_price,
+                subtotal=item.unit_price * item.quantity,
+            )
+            for item in order.items
+        ],
+    )
+
+
+def _owned_order(session: Session, order_id: uuid.UUID, user_id: uuid.UUID) -> Order:
+    order = session.scalar(
+        select(Order)
+        .options(selectinload(Order.items))
+        .where(Order.id == order_id, Order.user_id == user_id)
+        .with_for_update()
+    )
+    if order is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found")
+    return order
 
 
 def _lock_user(session: Session, user_id: uuid.UUID) -> None:
@@ -180,12 +228,18 @@ def place_order(
             )
 
         snapshot = confirmation.preview_snapshot
+        eta = calculate_order_eta(
+            float(user.delivery_latitude) if user.delivery_latitude is not None else None,
+            float(user.delivery_longitude) if user.delivery_longitude is not None else None,
+            [(dish.restaurant, dish.prep_minutes) for _, dish in lines],
+        )
         order = Order(
             order_number=uuid.uuid4(),
             user_id=user.id,
             total_amount=Decimal(snapshot["total"]),
             delivery_address=snapshot["delivery_address"],
             status=OrderStatus.PLACED,
+            eta_minutes=eta,
         )
         session.add(order)
         session.flush()
@@ -234,10 +288,100 @@ def place_order(
             status=order.status,
             delivery_address=order.delivery_address,
             total_amount=order.total_amount,
+            eta_minutes=order.eta_minutes,
+            eta_available=order.eta_minutes is not None,
             items=response_items,
         )
         session.commit()
         return response
+    except Exception:
+        session.rollback()
+        raise
+
+
+@router.get("", response_model=list[OrderResponse])
+def order_history(
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> list[OrderResponse]:
+    orders = session.scalars(
+        select(Order)
+        .options(selectinload(Order.items))
+        .where(Order.user_id == user.id)
+        .order_by(Order.created_at.desc(), Order.id.desc())
+    ).all()
+    return [_as_order_response(order) for order in orders]
+
+
+@router.get("/{order_id}/track", response_model=OrderTrackingResponse)
+def track_order(
+    order_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> OrderTrackingResponse:
+    order = session.scalar(select(Order).where(Order.id == order_id, Order.user_id == user.id))
+    if order is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found")
+    return OrderTrackingResponse(
+        id=order.id,
+        status=order.status,
+        eta_minutes=order.eta_minutes,
+        eta_available=order.eta_minutes is not None,
+    )
+
+
+@router.get("/{order_id}", response_model=OrderResponse)
+def get_order(
+    order_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> OrderResponse:
+    order = session.scalar(
+        select(Order).options(selectinload(Order.items)).where(Order.id == order_id, Order.user_id == user.id)
+    )
+    if order is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found")
+    return _as_order_response(order)
+
+
+@router.post("/{order_id}/advance", response_model=OrderTrackingResponse)
+def advance_order_status(
+    order_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> OrderTrackingResponse:
+    try:
+        order = _owned_order(session, order_id, user.id)
+        next_status = STATUS_TRANSITIONS.get(order.status)
+        if next_status is None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Order cannot advance from its current status")
+        order.status = next_status
+        session.commit()
+        return OrderTrackingResponse(
+            id=order.id, status=order.status, eta_minutes=order.eta_minutes,
+            eta_available=order.eta_minutes is not None,
+        )
+    except Exception:
+        session.rollback()
+        raise
+
+
+@router.post("/{order_id}/cancel", response_model=OrderTrackingResponse)
+def cancel_order(
+    order_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> OrderTrackingResponse:
+    try:
+        order = _owned_order(session, order_id, user.id)
+        if order.status not in CANCELLABLE_STATUSES:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Order can no longer be cancelled")
+        order.status = OrderStatus.CANCELLED
+        session.commit()
+        return OrderTrackingResponse(
+            id=order.id, status=order.status, eta_minutes=order.eta_minutes,
+            eta_available=order.eta_minutes is not None,
+        )
     except Exception:
         session.rollback()
         raise

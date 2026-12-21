@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     jwt_secret_key: str | None = None
     jwt_access_token_expire_minutes: int = Field(default=30, ge=1, le=1440)
     order_confirmation_expire_minutes: int = Field(default=10, ge=1, le=1440)
+    eta_average_speed_kmh: float = Field(default=25.0, gt=0, le=120)
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
