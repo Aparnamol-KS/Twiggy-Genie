@@ -1,3 +1,6 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
 from app.api.routes.auth import router as auth_router
@@ -6,12 +9,26 @@ from app.api.routes.discovery import router as discovery_router
 from app.api.routes.eval import router as evaluator_router
 from app.api.routes.health import router as health_router
 from app.api.routes.orders import router as orders_router
+from app.mcp.server import create_mcp_server, mcp_http_app, mcp_server
 
 
-app = FastAPI(title="Twiggy Genie API")
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    # MCP's manager is single-run. Rebuild it when a host app is restarted
+    # (for example, by repeated TestClient lifespans in the test suite).
+    global mcp_server, mcp_http_app
+    mcp_server, mcp_http_app = create_mcp_server()
+    mcp_mount.app = mcp_http_app
+    async with mcp_server.session_manager.run():
+        yield
+
+
+app = FastAPI(title="Twiggy Genie API", lifespan=lifespan)
 app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(evaluator_router)
 app.include_router(discovery_router)
 app.include_router(cart_router)
 app.include_router(orders_router)
+app.mount("/mcp", mcp_http_app, name="mcp")
+mcp_mount = next(route for route in app.routes if getattr(route, "name", None) == "mcp")
