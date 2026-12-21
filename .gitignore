@@ -1,0 +1,26 @@
+.venv/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+chroma_db/
+data/processed/
+data/chroma/
+node_modules/
+dist/
+# Python packaging artifacts
+*.egg-info/
+.uv-cache
+
+# Editors
+.vscode/
+.idea/
+
+# Logs
+*.log
+
+build/
