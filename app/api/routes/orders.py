@@ -1,0 +1,243 @@
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from hashlib import sha256
+import hmac
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import delete, select, update
+from sqlalchemy.orm import Session
+
+from app.api.dependencies import get_current_user
+from app.api.order_schemas import (
+    OrderItemResponse,
+    OrderPreviewResponse,
+    OrderResponse,
+    PlaceOrderRequest,
+    PreviewItem,
+)
+from app.core.config import settings
+from app.db.models import Cart, CartItem, Dish, Order, OrderConfirmation, OrderItem, OrderStatus, User
+from app.db.session import get_db
+
+
+router = APIRouter(prefix="/api/orders", tags=["orders"])
+
+
+def _lock_user(session: Session, user_id: uuid.UUID) -> None:
+    # Cart writes use the same lock so preview and placement see a stable cart.
+    session.scalar(select(User.id).where(User.id == user_id).with_for_update())
+
+
+def _active_cart(session: Session, user_id: uuid.UUID, cart_id: uuid.UUID | None = None) -> Cart | None:
+    query = select(Cart).where(Cart.user_id == user_id, Cart.status == "ACTIVE")
+    if cart_id is not None:
+        query = query.where(Cart.id == cart_id)
+    return session.scalar(query.order_by(Cart.created_at.desc(), Cart.id.desc()).limit(1).with_for_update())
+
+
+def _cart_lines(session: Session, cart_id: uuid.UUID) -> list[tuple[CartItem, Dish]]:
+    return list(
+        session.execute(
+            select(CartItem, Dish)
+            .join(Dish, Dish.id == CartItem.dish_id)
+            .where(CartItem.cart_id == cart_id)
+            .order_by(Dish.id)
+            .with_for_update()
+        )
+    )
+
+
+def _make_snapshot(cart: Cart, user: User, lines: list[tuple[CartItem, Dish]]) -> dict[str, Any]:
+    items = []
+    subtotal = Decimal("0.00")
+    for cart_item, dish in lines:
+        price = Decimal(dish.price)
+        line_total = price * cart_item.quantity
+        subtotal += line_total
+        items.append(
+            {
+                "dish_id": dish.id,
+                "dish_name": dish.name,
+                "quantity": cart_item.quantity,
+                "unit_price": format(price, ".2f"),
+                "subtotal": format(line_total, ".2f"),
+            }
+        )
+    delivery_address = user.address or user.city
+    return {
+        "cart_id": str(cart.id),
+        "delivery_address": delivery_address,
+        "items": items,
+        "subtotal": format(subtotal, ".2f"),
+        "total": format(subtotal, ".2f"),
+    }
+
+
+def _preview_response(confirmation: OrderConfirmation) -> OrderPreviewResponse:
+    snapshot = confirmation.preview_snapshot
+    if snapshot is None:
+        raise RuntimeError("Order confirmation has no preview snapshot")
+    return OrderPreviewResponse(
+        confirmation_id=confirmation.confirmation_id,
+        expires_at=confirmation.expires_at,
+        cart_id=uuid.UUID(snapshot["cart_id"]),
+        delivery_address=snapshot["delivery_address"],
+        items=[PreviewItem(**item) for item in snapshot["items"]],
+        subtotal=Decimal(snapshot["subtotal"]),
+        total=Decimal(snapshot["total"]),
+    )
+
+
+def _confirmation_hash(confirmation_id: uuid.UUID) -> str:
+    return sha256(confirmation_id.bytes).hexdigest()
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+@router.post("/preview", response_model=OrderPreviewResponse)
+def preview_order(
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> OrderPreviewResponse:
+    try:
+        _lock_user(session, user.id)
+        cart = _active_cart(session, user.id)
+        if cart is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cart is empty")
+        lines = _cart_lines(session, cart.id)
+        if not lines:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cart is empty")
+
+        confirmation_id = uuid.uuid4()
+        expires_at = datetime.now(timezone.utc) + timedelta(
+            minutes=settings.order_confirmation_expire_minutes
+        )
+        confirmation = OrderConfirmation(
+            confirmation_id=confirmation_id,
+            token_hash=_confirmation_hash(confirmation_id),
+            user_id=user.id,
+            cart_id=cart.id,
+            preview_snapshot=_make_snapshot(cart, user, lines),
+            expires_at=expires_at,
+        )
+        session.add(confirmation)
+        session.flush()
+        response = _preview_response(confirmation)
+        session.commit()
+        return response
+    except Exception:
+        session.rollback()
+        raise
+
+
+@router.post("", response_model=OrderResponse, status_code=status.HTTP_201_CREATED)
+def place_order(
+    payload: PlaceOrderRequest,
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> OrderResponse:
+    try:
+        _lock_user(session, user.id)
+        confirmation = session.scalar(
+            select(OrderConfirmation)
+            .where(
+                OrderConfirmation.confirmation_id == payload.confirmation_id,
+                OrderConfirmation.user_id == user.id,
+            )
+            .with_for_update()
+        )
+        if confirmation is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Confirmation not found")
+        if confirmation.consumed_at is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Confirmation was already used")
+        if _as_utc(confirmation.expires_at) <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=status.HTTP_410_GONE, detail="Confirmation has expired")
+
+        expected_hash = _confirmation_hash(confirmation.confirmation_id)
+        if not hmac.compare_digest(confirmation.token_hash, expected_hash):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Confirmation not found")
+        if confirmation.preview_snapshot is None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Confirmation has no valid preview")
+
+        cart = _active_cart(session, user.id, confirmation.cart_id)
+        current_snapshot = None
+        if cart is not None:
+            lines = _cart_lines(session, cart.id)
+            if lines:
+                current_snapshot = _make_snapshot(cart, user, lines)
+
+        if current_snapshot != confirmation.preview_snapshot:
+            # Invalidate a stale preview so the client must explicitly preview again.
+            confirmation.consumed_at = datetime.now(timezone.utc)
+            session.commit()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cart changed after preview; request a new preview",
+            )
+
+        snapshot = confirmation.preview_snapshot
+        order = Order(
+            order_number=uuid.uuid4(),
+            user_id=user.id,
+            total_amount=Decimal(snapshot["total"]),
+            delivery_address=snapshot["delivery_address"],
+            status=OrderStatus.PLACED,
+        )
+        session.add(order)
+        session.flush()
+
+        response_items = []
+        for item in snapshot["items"]:
+            price = Decimal(item["unit_price"])
+            quantity = item["quantity"]
+            session.add(
+                OrderItem(
+                    order_id=order.id,
+                    dish_id=item["dish_id"],
+                    dish_name=item["dish_name"],
+                    quantity=quantity,
+                    unit_price=price,
+                )
+            )
+            response_items.append(
+                OrderItemResponse(
+                    dish_id=item["dish_id"],
+                    dish_name=item["dish_name"],
+                    quantity=quantity,
+                    unit_price=price,
+                    subtotal=price * quantity,
+                )
+            )
+
+        session.flush()
+        consumed = session.execute(
+            update(OrderConfirmation)
+            .where(
+                OrderConfirmation.id == confirmation.id,
+                OrderConfirmation.user_id == user.id,
+                OrderConfirmation.consumed_at.is_(None),
+                OrderConfirmation.expires_at > datetime.now(timezone.utc),
+            )
+            .values(consumed_at=datetime.now(timezone.utc))
+            .execution_options(synchronize_session=False)
+        )
+        if consumed.rowcount != 1:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Confirmation was already used")
+        session.execute(delete(CartItem).where(CartItem.cart_id == cart.id))
+        response = OrderResponse(
+            id=order.id,
+            order_number=order.order_number,
+            status=order.status,
+            delivery_address=order.delivery_address,
+            total_amount=order.total_amount,
+            items=response_items,
+        )
+        session.commit()
+        return response
+    except Exception:
+        session.rollback()
+        raise

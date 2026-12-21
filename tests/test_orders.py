@@ -1,0 +1,322 @@
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import uuid
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.config import settings
+from app.core.security import create_access_token
+from app.db.models import (
+    Base,
+    Cart,
+    CartItem,
+    Diet,
+    Dish,
+    Order,
+    OrderConfirmation,
+    OrderItem,
+    Restaurant,
+    User,
+)
+from app.db.session import get_db
+from app.main import app
+
+
+@pytest.fixture
+def order_client(monkeypatch: pytest.MonkeyPatch, isolated_database):
+    _, session_factory = isolated_database
+    monkeypatch.setattr(settings, "jwt_secret_key", "order-test-secret-long-enough-for-hmac-123456")
+    monkeypatch.setattr(settings, "order_confirmation_expire_minutes", 10)
+
+    with session_factory() as session:
+        user_a = User(diet=Diet.VEG, allergens=[], city="Pune", address="10 Sample Street")
+        user_b = User(diet=Diet.VEG, allergens=[], city="Mumbai", address="20 Other Street")
+        restaurant = Restaurant(
+            id="R001",
+            name="Test Restaurant",
+            city="Pune",
+            cuisine="Indian",
+            description="Test restaurant",
+            latitude=Decimal("18.520000"),
+            longitude=Decimal("73.850000"),
+            rating=Decimal("4.5"),
+            open_hours="10:00-22:00",
+            is_open=True,
+            price_band=2,
+        )
+        session.add_all([user_a, user_b, restaurant])
+        session.flush()
+        session.add_all(
+            [
+                Dish(
+                    id="D0001",
+                    restaurant_id="R001",
+                    name="Test Dosa",
+                    veg_type="veg",
+                    jain_friendly=True,
+                    spice_level=2,
+                    allergens=["gluten"],
+                    price=Decimal("10.25"),
+                    prep_minutes=10,
+                    rating=Decimal("4.2"),
+                ),
+                Dish(
+                    id="D0002",
+                    restaurant_id="R001",
+                    name="Test Upma",
+                    veg_type="veg",
+                    jain_friendly=True,
+                    spice_level=0,
+                    allergens=[],
+                    price=Decimal("3.40"),
+                    prep_minutes=12,
+                    rating=Decimal("4.1"),
+                ),
+            ]
+        )
+        session.commit()
+        user_a_id = user_a.id
+        user_b_id = user_b.id
+
+    def override_get_db():
+        session: Session = session_factory()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as client:
+        yield client, session_factory, create_access_token(user_a_id), create_access_token(user_b_id)
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def isolated_database():
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import StaticPool
+
+    engine = create_engine(
+        "sqlite+pysqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    yield engine, factory
+    engine.dispose()
+
+
+def _auth(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _put_item(client: TestClient, token: str, dish_id: str = "D0001", quantity: int = 2) -> None:
+    response = client.post(
+        "/api/cart/items",
+        headers=_auth(token),
+        json={"dish_id": dish_id, "quantity": quantity},
+    )
+    assert response.status_code == 200
+
+
+def _preview(client: TestClient, token: str) -> dict:
+    response = client.post("/api/orders/preview", headers=_auth(token))
+    assert response.status_code == 200
+    return response.json()
+
+
+def test_preview_rejects_empty_cart(order_client) -> None:
+    client, session_factory, token_a, _ = order_client
+
+    response = client.post("/api/orders/preview", headers=_auth(token_a))
+
+    assert response.status_code == 400
+    with session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(OrderConfirmation)) == 0
+
+
+def test_preview_saves_cart_snapshot_and_returns_confirmation(order_client) -> None:
+    client, session_factory, token_a, _ = order_client
+    _put_item(client, token_a, "D0001", 2)
+    _put_item(client, token_a, "D0002", 3)
+
+    response = _preview(client, token_a)
+
+    assert response["confirmation_id"]
+    assert response["expires_at"]
+    assert response["delivery_address"] == "10 Sample Street"
+    assert [item["dish_id"] for item in response["items"]] == ["D0001", "D0002"]
+    assert response["subtotal"] == 30.7
+    assert response["total"] == 30.7
+    with session_factory() as session:
+        confirmation = session.scalar(select(OrderConfirmation))
+        assert confirmation is not None
+        assert session.get(User, confirmation.user_id) is not None
+        assert confirmation.preview_snapshot is not None
+        assert confirmation.preview_snapshot["items"][0]["unit_price"] == "10.25"
+        assert confirmation.consumed_at is None
+
+
+def test_order_placement_creates_order_snapshots_and_clears_cart(order_client) -> None:
+    client, session_factory, token_a, _ = order_client
+    _put_item(client, token_a, "D0001", 2)
+    preview = _preview(client, token_a)
+
+    placed = client.post(
+        "/api/orders",
+        headers=_auth(token_a),
+        json={"confirmation_id": preview["confirmation_id"]},
+    )
+
+    assert placed.status_code == 201
+    body = placed.json()
+    assert body["total_amount"] == 20.5
+    assert body["items"][0]["dish_name"] == "Test Dosa"
+    assert body["items"][0]["unit_price"] == 10.25
+    assert client.get("/api/cart", headers=_auth(token_a)).json()["items"] == []
+    with session_factory() as session:
+        order = session.scalar(select(Order))
+        confirmation = session.scalar(select(OrderConfirmation))
+        item = session.scalar(select(OrderItem))
+        assert order is not None
+        assert confirmation is not None and confirmation.consumed_at is not None
+        assert item is not None
+        assert item.unit_price == Decimal("10.25")
+        assert session.scalar(select(func.count()).select_from(CartItem)) == 0
+
+
+def test_order_item_price_is_a_historical_snapshot(order_client) -> None:
+    client, session_factory, token_a, _ = order_client
+    _put_item(client, token_a, quantity=1)
+    preview = _preview(client, token_a)
+    response = client.post(
+        "/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]}
+    )
+    assert response.status_code == 201
+
+    with session_factory() as session:
+        dish = session.get(Dish, "D0001")
+        order_item = session.scalar(select(OrderItem))
+        assert dish is not None and order_item is not None
+        dish.price = Decimal("88.00")
+        session.commit()
+    with session_factory() as session:
+        order_item = session.scalar(select(OrderItem))
+        assert order_item is not None
+        assert order_item.unit_price == Decimal("10.25")
+
+
+def test_placement_requires_valid_confirmation(order_client) -> None:
+    client, _, token_a, _ = order_client
+
+    missing = client.post("/api/orders", headers=_auth(token_a), json={})
+    malformed = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": "bad"})
+    unknown = client.post(
+        "/api/orders", headers=_auth(token_a), json={"confirmation_id": str(uuid.uuid4())}
+    )
+
+    assert missing.status_code == 422
+    assert malformed.status_code == 422
+    assert unknown.status_code == 404
+
+
+def test_expired_confirmation_is_rejected(order_client) -> None:
+    client, session_factory, token_a, _ = order_client
+    _put_item(client, token_a)
+    preview = _preview(client, token_a)
+    with session_factory() as session:
+        confirmation = session.scalar(select(OrderConfirmation))
+        assert confirmation is not None
+        confirmation.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        session.commit()
+
+    response = client.post(
+        "/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]}
+    )
+
+    assert response.status_code == 410
+
+
+def test_confirmation_cannot_be_used_by_another_user(order_client) -> None:
+    client, session_factory, token_a, token_b = order_client
+    _put_item(client, token_a)
+    preview = _preview(client, token_a)
+
+    response = client.post(
+        "/api/orders", headers=_auth(token_b), json={"confirmation_id": preview["confirmation_id"]}
+    )
+
+    assert response.status_code == 404
+    with session_factory() as session:
+        confirmation = session.scalar(select(OrderConfirmation))
+        assert confirmation is not None and confirmation.consumed_at is None
+        assert session.scalar(select(func.count()).select_from(Order)) == 0
+
+
+def test_consumed_confirmation_cannot_be_reused(order_client) -> None:
+    client, session_factory, token_a, _ = order_client
+    _put_item(client, token_a)
+    preview = _preview(client, token_a)
+    payload = {"confirmation_id": preview["confirmation_id"]}
+
+    first = client.post("/api/orders", headers=_auth(token_a), json=payload)
+    second = client.post("/api/orders", headers=_auth(token_a), json=payload)
+
+    assert first.status_code == 201
+    assert second.status_code == 409
+    with session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(Order)) == 1
+
+
+@pytest.mark.parametrize("change", ["quantity", "dish_price"])
+def test_cart_or_price_change_after_preview_requires_new_preview(order_client, change: str) -> None:
+    client, session_factory, token_a, _ = order_client
+    _put_item(client, token_a)
+    preview = _preview(client, token_a)
+    if change == "quantity":
+        client.patch("/api/cart/items/D0001", headers=_auth(token_a), json={"quantity": 3})
+    else:
+        with session_factory() as session:
+            dish = session.get(Dish, "D0001")
+            assert dish is not None
+            dish.price = Decimal("10.26")
+            session.commit()
+
+    response = client.post(
+        "/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]}
+    )
+
+    assert response.status_code == 409
+    with session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(Order)) == 0
+        confirmation = session.scalar(select(OrderConfirmation))
+        assert confirmation is not None and confirmation.consumed_at is not None
+
+
+def test_duplicate_placement_attempt_cannot_create_two_orders(order_client) -> None:
+    client, session_factory, token_a, _ = order_client
+    _put_item(client, token_a)
+    preview = _preview(client, token_a)
+    payload = {"confirmation_id": preview["confirmation_id"]}
+
+    first = client.post("/api/orders", headers=_auth(token_a), json=payload)
+    retry = client.post("/api/orders", headers=_auth(token_a), json=payload)
+
+    assert first.status_code == 201
+    assert retry.status_code == 409
+    with session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(Order)) == 1
+
+
+def test_order_endpoints_require_authentication(order_client) -> None:
+    client, _, _, _ = order_client
+
+    preview = client.post("/api/orders/preview")
+    placement = client.post("/api/orders", json={"confirmation_id": str(uuid.uuid4())})
+
+    assert preview.status_code == 401
+    assert placement.status_code == 401
