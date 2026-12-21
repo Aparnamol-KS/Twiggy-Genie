@@ -2,12 +2,12 @@ from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.discovery_schemas import DishDetails, RestaurantMenu, RestaurantSummary
 from app.db.models import Dish, Restaurant
 from app.db.session import get_db
+from app.services.discovery import get_restaurant_menu_records, search_restaurant_records
 
 
 router = APIRouter(prefix="/api", tags=["restaurant discovery"])
@@ -25,21 +25,17 @@ def list_restaurants(
     offset: Annotated[int, Query(ge=0)] = 0,
     session: Session = Depends(get_db),
 ) -> list[Restaurant]:
-    query = select(Restaurant)
-    if name is not None:
-        query = query.where(Restaurant.name.ilike(f"%{name}%"))
-    if city is not None:
-        query = query.where(Restaurant.city.ilike(city))
-    if cuisine is not None:
-        query = query.where(Restaurant.cuisine.ilike(cuisine))
-    if is_open is not None:
-        query = query.where(Restaurant.is_open.is_(is_open))
-    if price_band is not None:
-        query = query.where(Restaurant.price_band == price_band)
-    if min_rating is not None:
-        query = query.where(Restaurant.rating >= min_rating)
-
-    return list(session.scalars(query.order_by(Restaurant.id).offset(offset).limit(limit)))
+    return search_restaurant_records(
+        session,
+        name=name,
+        city=city,
+        cuisine=cuisine,
+        is_open=is_open,
+        price_band=price_band,
+        min_rating=min_rating,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get("/restaurants/{restaurant_id}/menu", response_model=RestaurantMenu)
@@ -47,13 +43,9 @@ def get_restaurant_menu(
     restaurant_id: Annotated[str, Path(pattern=r"^R\d{3}$")],
     session: Session = Depends(get_db),
 ) -> RestaurantMenu:
-    restaurant = session.get(Restaurant, restaurant_id)
+    restaurant, dishes = get_restaurant_menu_records(session, restaurant_id)
     if restaurant is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Restaurant not found")
-
-    dishes = session.scalars(
-        select(Dish).where(Dish.restaurant_id == restaurant_id).order_by(Dish.id)
-    )
     return RestaurantMenu(
         restaurant=RestaurantSummary.model_validate(restaurant),
         dishes=[DishDetails.model_validate(dish) for dish in dishes],
