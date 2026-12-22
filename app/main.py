@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.api.routes.auth import router as auth_router
+from app.api.routes.agent import router as agent_router
 from app.api.routes.cart import router as cart_router
 from app.api.routes.discovery import router as discovery_router
 from app.api.routes.eval import router as evaluator_router
@@ -26,6 +27,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="Twiggy Genie API", lifespan=lifespan)
 app.include_router(health_router)
 app.include_router(auth_router)
+app.include_router(agent_router)
 app.include_router(evaluator_router)
 app.include_router(discovery_router)
 app.include_router(cart_router)
