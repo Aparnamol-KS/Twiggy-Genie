@@ -15,8 +15,8 @@ def create_mcp_server() -> tuple[MCPServer, Starlette]:
     register_discovery_tools(server)
     register_cart_tools(server)
     register_order_tools(server)
-    # The parent app mounts this at /mcp, so the public path is exactly /mcp.
-    http_app = server.streamable_http_app(streamable_http_path="/")
+    # Mounted after the REST routes at `/`, this internal route remains exactly `/mcp`.
+    http_app = server.streamable_http_app(streamable_http_path="/mcp")
     http_app.add_middleware(MCPBearerAuthMiddleware)
     return server, http_app
 
