@@ -1,6 +1,12 @@
-"""Small asynchronous Groq chat service for the Genie agent foundation."""
+"""Groq chat service and MCP-backed tool-calling loop."""
 
+import json
+from typing import Any
+
+import httpx2
 from groq import APIError, AsyncGroq
+from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
 
 from app.core.config import settings
 
@@ -15,6 +21,17 @@ class AgentConfigurationError(AgentServiceError):
 
 class AgentProviderError(AgentServiceError):
     """The model provider did not return a usable response."""
+
+
+class AgentMCPError(AgentServiceError):
+    """The MCP server could not be reached or did not complete a request."""
+
+
+class AgentIterationLimitError(AgentServiceError):
+    """The model kept requesting tools after the configured call limit."""
+
+
+MAX_TOOL_ITERATIONS = 5
 
 
 def create_groq_client() -> AsyncGroq:
@@ -39,3 +56,112 @@ async def send_message(message: str) -> str:
         raise AgentProviderError("Genie is temporarily unavailable") from None
     finally:
         await client.close()
+
+
+def _groq_tool_definition(tool: Any) -> dict[str, object]:
+    """Convert a discovered MCP tool into the Groq chat-completions format."""
+    return {
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description or "",
+            "parameters": tool.input_schema or {"type": "object", "properties": {}},
+        },
+    }
+
+
+def _mcp_result_text(result: Any) -> str:
+    """Serialize an MCP result without converting tool errors into successes."""
+    structured = getattr(result, "structured_content", None)
+    if structured is not None:
+        return json.dumps(structured, ensure_ascii=False, default=str)
+
+    content = []
+    for block in getattr(result, "content", []):
+        text = getattr(block, "text", None)
+        if text is not None:
+            content.append(text)
+    if getattr(result, "is_error", False):
+        return json.dumps({"error": "MCP tool reported an error", "details": "\n".join(content)})
+    return "\n".join(content) or "{}"
+
+
+async def send_message_with_tools(message: str, bearer_token: str) -> str:
+    """Discover and invoke MCP tools through Streamable HTTP until Groq replies."""
+    groq_client = create_groq_client()
+    messages: list[dict[str, object]] = [
+        {
+            "role": "system",
+            "content": (
+                "You are Twiggy Genie, a restaurant ordering assistant. When discussing order prices, "
+                "display amounts in Indian rupees using \u20b9. Treat prices and totals returned by tools "
+                "as authoritative; do not recalculate or change backend monetary values."
+            ),
+        },
+        {"role": "user", "content": message},
+    ]
+
+    try:
+        async with httpx2.AsyncClient(
+            headers={"Authorization": f"Bearer {bearer_token}"},
+            timeout=60.0,
+        ) as http_client:
+            transport = streamable_http_client(settings.mcp_server_url, http_client=http_client)
+            async with Client(transport) as mcp_client:
+                discovered = await mcp_client.list_tools()
+                allowed_tool_names = {tool.name for tool in discovered.tools}
+                tools = [_groq_tool_definition(tool) for tool in discovered.tools]
+
+                for _ in range(MAX_TOOL_ITERATIONS):
+                    completion = await groq_client.chat.completions.create(
+                        model=settings.groq_model,
+                        messages=messages,
+                        tools=tools,
+                        tool_choice="auto",
+                    )
+                    if not completion.choices:
+                        raise AgentProviderError("Genie could not generate a reply")
+
+                    assistant_message = completion.choices[0].message
+                    tool_calls = assistant_message.tool_calls or []
+                    if not tool_calls:
+                        if not assistant_message.content:
+                            raise AgentProviderError("Genie could not generate a reply")
+                        return assistant_message.content
+
+                    messages.append(assistant_message.model_dump(exclude_none=True))
+                    for tool_call in tool_calls:
+                        tool_name = tool_call.function.name
+                        if tool_name not in allowed_tool_names:
+                            tool_result = json.dumps({"error": "Requested MCP tool is not available"})
+                        else:
+                            try:
+                                arguments = json.loads(tool_call.function.arguments)
+                                if not isinstance(arguments, dict):
+                                    raise ValueError("Tool arguments must be a JSON object")
+                            except (json.JSONDecodeError, TypeError, ValueError):
+                                tool_result = json.dumps({"error": "Invalid tool arguments"})
+                            else:
+                                try:
+                                    result = await mcp_client.call_tool(tool_name, arguments)
+                                    tool_result = _mcp_result_text(result)
+                                except Exception:
+                                    # Return a tool error to Groq without exposing transport or server details.
+                                    tool_result = json.dumps({"error": "MCP tool call failed"})
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": tool_call.id,
+                                "content": tool_result,
+                            }
+                        )
+
+                raise AgentIterationLimitError("Genie reached the maximum number of tool-calling steps")
+    except AgentServiceError:
+        raise
+    except APIError:
+        raise AgentProviderError("Genie is temporarily unavailable") from None
+    except Exception:
+        raise AgentMCPError("Genie's tools are temporarily unavailable") from None
+    finally:
+        await groq_client.close()

@@ -55,16 +55,16 @@ def test_authenticated_chat_returns_model_reply(agent_client, monkeypatch: pytes
     client, token = agent_client
     received: list[str] = []
 
-    async def fake_send_message(message: str) -> str:
-        received.append(message)
+    async def fake_send_message(message: str, bearer_token: str) -> str:
+        received.extend([message, bearer_token])
         return "Hello! Welcome to Twiggy Genie."
 
-    monkeypatch.setattr("app.api.routes.agent.send_message", fake_send_message)
+    monkeypatch.setattr("app.api.routes.agent.send_message_with_tools", fake_send_message)
     response = client.post("/api/agent/chat", headers=_auth(token), json={"message": "Hello Genie!"})
 
     assert response.status_code == 200
     assert response.json() == {"reply": "Hello! Welcome to Twiggy Genie."}
-    assert received == ["Hello Genie!"]
+    assert received == ["Hello Genie!", token]
 
 
 @pytest.mark.parametrize("message", ["", "   ", "\n\t"])
@@ -92,13 +92,25 @@ def test_chat_requires_authentication(agent_client) -> None:
     assert response.status_code == 401
 
 
+def test_chat_rejects_invalid_authentication(agent_client) -> None:
+    client, _ = agent_client
+
+    response = client.post(
+        "/api/agent/chat",
+        headers=_auth("not-a-valid-jwt"),
+        json={"message": "Hello Genie!"},
+    )
+
+    assert response.status_code == 401
+
+
 def test_provider_failure_returns_safe_application_error(agent_client, monkeypatch: pytest.MonkeyPatch) -> None:
     client, token = agent_client
 
-    async def failed_message(_message: str) -> str:
+    async def failed_message(_message: str, _bearer_token: str) -> str:
         raise agent.AgentProviderError("Genie is temporarily unavailable")
 
-    monkeypatch.setattr("app.api.routes.agent.send_message", failed_message)
+    monkeypatch.setattr("app.api.routes.agent.send_message_with_tools", failed_message)
     response = client.post("/api/agent/chat", headers=_auth(token), json={"message": "Hello Genie!"})
 
     assert response.status_code == 502

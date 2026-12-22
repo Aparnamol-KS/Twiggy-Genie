@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     eta_average_speed_kmh: float = Field(default=25.0, gt=0, le=120)
     groq_api_key: str | None = None
     groq_model: str = "openai/gpt-oss-120b"
+    mcp_server_url: str = "http://127.0.0.1:8000/mcp"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
