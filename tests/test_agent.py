@@ -253,3 +253,39 @@ def test_conversation_message_validation(conversation_client, content):
 def test_conversation_routes_require_authentication(conversation_client, method, path, kwargs):
     client, *_ = conversation_client
     assert getattr(client, method)(path, **kwargs).status_code == 401
+
+
+def test_conversation_chat_loads_history_and_persists_turn(conversation_client, monkeypatch):
+    client, token, _, factory = conversation_client
+    cid = client.post("/api/agent/conversations", headers=_auth(token)).json()["id"]
+    client.post(f"/api/agent/conversations/{cid}/messages", headers=_auth(token), json={"content": "Earlier"})
+    received = {}
+    async def fake(message, jwt, *, history, activity):
+        received.update(message=message, jwt=jwt, history=history)
+        activity.append({"role": "assistant", "content": "tool step", "tool_calls": [{"id": "c1"}]})
+        activity.append({"role": "tool", "content": "result", "tool_call_id": "c1", "tool_name": "get_menu", "tool_result_metadata": {"is_error": False}})
+        return "Answer"
+    monkeypatch.setattr("app.api.routes.agent.send_message_with_tools", fake)
+    response = client.post("/api/agent/chat", headers=_auth(token), json={"message": "Now", "conversation_id": cid})
+    assert response.status_code == 200 and response.json() == {"reply": "Answer"}
+    assert received["history"] == [{"role": "user", "content": "Earlier"}]
+    with factory() as session:
+        messages = session.query(ConversationMessage).filter_by(conversation_id=UUID(cid)).order_by(ConversationMessage.sequence).all()
+        assert [m.role for m in messages] == ["user", "user", "assistant", "tool", "assistant"]
+        assert [m.sequence for m in messages] == [1, 2, 3, 4, 5]
+        assert messages[2].tool_calls and messages[3].tool_name == "get_menu"
+
+
+def test_conversation_chat_rejects_other_owner_and_keeps_failed_user_turn(conversation_client, monkeypatch):
+    client, token, other_token, factory = conversation_client
+    cid = client.post("/api/agent/conversations", headers=_auth(other_token)).json()["id"]
+    denied = client.post("/api/agent/chat", headers=_auth(token), json={"message": "secret", "conversation_id": cid})
+    assert denied.status_code == 404
+    async def fail(*args, **kwargs):
+        raise agent.AgentProviderError("Genie is temporarily unavailable")
+    monkeypatch.setattr("app.api.routes.agent.send_message_with_tools", fail)
+    failed = client.post("/api/agent/chat", headers=_auth(other_token), json={"message": "Keep this", "conversation_id": cid})
+    assert failed.status_code == 502
+    with factory() as session:
+        rows = session.query(ConversationMessage).filter_by(conversation_id=UUID(cid)).all()
+        assert [(row.role, row.content) for row in rows] == [("user", "Keep this")]

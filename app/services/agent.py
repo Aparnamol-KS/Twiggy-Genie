@@ -86,7 +86,7 @@ def _mcp_result_text(result: Any) -> str:
     return "\n".join(content) or "{}"
 
 
-async def send_message_with_tools(message: str, bearer_token: str) -> str:
+async def send_message_with_tools(message: str, bearer_token: str, history: list[dict[str, str]] | None = None, activity: list[dict[str, object]] | None = None) -> str:
     """Discover and invoke MCP tools through Streamable HTTP until Groq replies."""
     groq_client = create_groq_client()
     messages: list[dict[str, object]] = [
@@ -98,6 +98,7 @@ async def send_message_with_tools(message: str, bearer_token: str) -> str:
                 "as authoritative; do not recalculate or change backend monetary values."
             ),
         },
+        *(history or []),
         {"role": "user", "content": message},
     ]
 
@@ -130,6 +131,8 @@ async def send_message_with_tools(message: str, bearer_token: str) -> str:
                         return assistant_message.content
 
                     messages.append(assistant_message.model_dump(exclude_none=True))
+                    if activity is not None:
+                        activity.append({"role": "assistant", "content": assistant_message.content or "", "tool_calls": assistant_message.model_dump(exclude_none=True).get("tool_calls", [])})
                     for tool_call in tool_calls:
                         tool_name = tool_call.function.name
                         if tool_name not in allowed_tool_names:
@@ -155,6 +158,8 @@ async def send_message_with_tools(message: str, bearer_token: str) -> str:
                                 "content": tool_result,
                             }
                         )
+                        if activity is not None:
+                            activity.append({"role": "tool", "content": tool_result, "tool_call_id": tool_call.id, "tool_name": tool_name, "tool_result_metadata": {"is_error": "error" in tool_result.lower()}})
 
                 raise AgentIterationLimitError("Genie reached the maximum number of tool-calling steps")
     except AgentServiceError:
