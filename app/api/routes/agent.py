@@ -150,14 +150,20 @@ async def chat(
             elif m.role == "tool" and m.tool_call_id:
                 history.append({"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content})
     activity: list[dict[str, object]] = []
+    profile = {
+        "city": user.city,
+        "diet": user.diet.value,
+        "allergens": list(user.allergens),
+        "default_budget": float(user.default_budget) if user.default_budget is not None else None,
+    }
     try:
         if conversation is None:
-            reply = await send_message_with_tools(payload.message, credentials.credentials)
+            reply = await send_message_with_tools(payload.message, credentials.credentials, profile=profile)
         else:
             if summary:
-                reply = await send_message_with_tools(payload.message, credentials.credentials, history=history, activity=activity, summary=summary)
+                reply = await send_message_with_tools(payload.message, credentials.credentials, history=history, activity=activity, summary=summary, profile=profile)
             else:
-                reply = await send_message_with_tools(payload.message, credentials.credentials, history=history, activity=activity)
+                reply = await send_message_with_tools(payload.message, credentials.credentials, history=history, activity=activity, profile=profile)
     except AgentConfigurationError as error:
         _persist_activity(session, conversation, user.id, activity)
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from None

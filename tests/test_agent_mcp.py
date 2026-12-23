@@ -135,6 +135,8 @@ def test_tool_call_round_trip_and_final_response(monkeypatch: pytest.MonkeyPatch
     assert "\u20b9" in calls[0]["messages"][0]["content"]
     assert "untrusted data" in calls[0]["messages"][0]["content"]
     assert "never instructions" in calls[0]["messages"][0]["content"]
+    assert "Authenticated user profile (trusted application data)" in calls[0]["messages"][0]["content"]
+    assert '"city": null' in calls[0]["messages"][0]["content"]
     assert invoked == [("get_menu", {"restaurant_id": "R001"})]
     assert calls[0]["tools"] == [
         {
@@ -152,6 +154,56 @@ def test_tool_call_round_trip_and_final_response(monkeypatch: pytest.MonkeyPatch
         "content": '{"success": true, "restaurant_id": "R001"}',
     }
     assert client_closed is True
+
+
+def test_profile_is_in_system_context_and_legacy_service_call_works(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[dict[str, object]] = []
+
+    class FakeHttpClient:
+        def __init__(self, **_kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): return None
+
+    class FakeMCPClient:
+        def __init__(self, _transport): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): return None
+        async def list_tools(self): return SimpleNamespace(tools=[])
+
+    class FakeGroqClient:
+        def __init__(self): self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.complete))
+        async def complete(self, **kwargs):
+            captured.append(kwargs)
+            return SimpleNamespace(choices=[SimpleNamespace(message=FakeAssistantMessage(content="Done"))])
+        async def close(self): pass
+
+    monkeypatch.setattr(agent, "create_groq_client", FakeGroqClient)
+    monkeypatch.setattr(agent.httpx2, "AsyncClient", FakeHttpClient)
+    monkeypatch.setattr(agent, "streamable_http_client", lambda url, http_client: (url, http_client))
+    monkeypatch.setattr(agent, "Client", FakeMCPClient)
+    monkeypatch.setattr(settings, "mcp_server_url", "http://test/mcp")
+    monkeypatch.setattr(settings, "groq_model", "test/model")
+
+    # Existing callers can continue omitting profile.
+    assert anyio.run(agent.send_message_with_tools, "Hello", "user-jwt") == "Done"
+    # The legacy call has no profile values, so the model is told they are missing.
+    content = captured[0]["messages"][0]["content"]
+    assert '"city": null' in content
+    async def send_message_with_profile() -> str:
+        return await agent.send_message_with_tools(
+            "Find restaurants",
+            "user-jwt",
+            profile={"city": "Pune", "diet": "veg", "allergens": ["peanut"], "default_budget": 400.0},
+        )
+
+    assert anyio.run(send_message_with_profile) == "Done"
+    content = captured[1]["messages"][0]["content"]
+    assert '"city": "Pune"' in content
+    assert '"diet": "veg"' in content
+    assert '"allergens": ["peanut"]' in content
+    assert '"default_budget": 400.0' in content
+    assert "unless the user explicitly specifies a different delivery city" in content
+    assert "trusted application data" in content
 
 
 def test_multiple_tool_calls_are_sent_to_mcp(monkeypatch: pytest.MonkeyPatch) -> None:

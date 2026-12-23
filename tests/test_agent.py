@@ -28,7 +28,7 @@ def agent_client(monkeypatch: pytest.MonkeyPatch):
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
     with factory() as session:
-        user = User(diet=Diet.VEG, allergens=[], city="Pune")
+        user = User(diet=Diet.VEG, allergens=["peanut"], city="Pune", default_budget=400)
         session.add(user)
         session.commit()
         user_id = user.id
@@ -82,10 +82,10 @@ def _auth(token: str) -> dict[str, str]:
 
 def test_authenticated_chat_returns_model_reply(agent_client, monkeypatch: pytest.MonkeyPatch) -> None:
     client, token = agent_client
-    received: list[str] = []
+    received: dict[str, object] = {}
 
-    async def fake_send_message(message: str, bearer_token: str) -> str:
-        received.extend([message, bearer_token])
+    async def fake_send_message(message: str, bearer_token: str, *, profile=None) -> str:
+        received.update(message=message, bearer_token=bearer_token, profile=profile)
         return "Hello! Welcome to Twiggy Genie."
 
     monkeypatch.setattr("app.api.routes.agent.send_message_with_tools", fake_send_message)
@@ -93,7 +93,11 @@ def test_authenticated_chat_returns_model_reply(agent_client, monkeypatch: pytes
 
     assert response.status_code == 200
     assert response.json() == {"reply": "Hello! Welcome to Twiggy Genie."}
-    assert received == ["Hello Genie!", token]
+    assert received == {
+        "message": "Hello Genie!",
+        "bearer_token": token,
+        "profile": {"city": "Pune", "diet": "veg", "allergens": ["peanut"], "default_budget": 400.0},
+    }
 
 
 @pytest.mark.parametrize("message", ["", "   ", "\n\t"])
@@ -136,7 +140,7 @@ def test_chat_rejects_invalid_authentication(agent_client) -> None:
 def test_provider_failure_returns_safe_application_error(agent_client, monkeypatch: pytest.MonkeyPatch) -> None:
     client, token = agent_client
 
-    async def failed_message(_message: str, _bearer_token: str) -> str:
+    async def failed_message(_message: str, _bearer_token: str, **_kwargs) -> str:
         raise agent.AgentProviderError("Genie is temporarily unavailable")
 
     monkeypatch.setattr("app.api.routes.agent.send_message_with_tools", failed_message)
@@ -260,8 +264,8 @@ def test_conversation_chat_loads_history_and_persists_turn(conversation_client, 
     cid = client.post("/api/agent/conversations", headers=_auth(token)).json()["id"]
     client.post(f"/api/agent/conversations/{cid}/messages", headers=_auth(token), json={"content": "Earlier"})
     received = {}
-    async def fake(message, jwt, *, history, activity):
-        received.update(message=message, jwt=jwt, history=history)
+    async def fake(message, jwt, *, history, activity, profile=None):
+        received.update(message=message, jwt=jwt, history=history, profile=profile)
         activity.append({"role": "assistant", "content": "tool step", "tool_calls": [{"id": "c1"}]})
         activity.append({"role": "tool", "content": "result", "tool_call_id": "c1", "tool_name": "get_menu", "tool_result_metadata": {"is_error": False}})
         return "Answer"
@@ -269,6 +273,7 @@ def test_conversation_chat_loads_history_and_persists_turn(conversation_client, 
     response = client.post("/api/agent/chat", headers=_auth(token), json={"message": "Now", "conversation_id": cid})
     assert response.status_code == 200 and response.json() == {"reply": "Answer"}
     assert received["history"] == [{"role": "user", "content": "Earlier"}]
+    assert received["profile"]["city"] == "Pune"
     with factory() as session:
         messages = session.query(ConversationMessage).filter_by(conversation_id=UUID(cid)).order_by(ConversationMessage.sequence).all()
         assert [m.role for m in messages] == ["user", "user", "assistant", "tool", "assistant"]
@@ -306,7 +311,7 @@ def test_conversation_summary_threshold_bounds_context_and_preserves_messages(co
         summarized.update(existing=existing, messages=messages)
         return "Earlier context includes old preferences."
     received = {}
-    async def fake_chat(message, jwt, *, history, activity, summary=None):
+    async def fake_chat(message, jwt, *, history, activity, summary=None, profile=None):
         received.update(message=message, history=history, summary=summary)
         return "Answer"
     monkeypatch.setattr("app.api.routes.agent.summarize_conversation", fake_summary)
@@ -341,7 +346,7 @@ def test_summary_failure_keeps_old_summary_and_uses_bounded_history(conversation
     async def failed_summary(*_args):
         raise agent.AgentProviderError("unavailable")
     received = {}
-    async def fake_chat(message, jwt, *, history, activity, summary=None):
+    async def fake_chat(message, jwt, *, history, activity, summary=None, profile=None):
         received.update(history=history, summary=summary)
         return "Answer"
     monkeypatch.setattr("app.api.routes.agent.summarize_conversation", failed_summary)
