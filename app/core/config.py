@@ -11,6 +11,8 @@ class Settings(BaseSettings):
     groq_api_key: str | None = None
     groq_model: str = "openai/gpt-oss-120b"
     mcp_server_url: str = "http://127.0.0.1:8000/mcp"
+    conversation_recent_message_limit: int = Field(default=20, ge=1, le=200)
+    conversation_summary_threshold: int = Field(default=30, ge=2, le=10000)
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 

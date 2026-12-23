@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from uuid import UUID
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -16,7 +16,9 @@ from app.services.agent import (
     AgentMCPError,
     AgentProviderError,
     send_message_with_tools,
+    summarize_conversation,
 )
+from app.core.config import settings
 
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
@@ -90,20 +92,12 @@ async def chat(
             headers={"WWW-Authenticate": "Bearer"},
         )
     history: list[dict[str, str]] = []
+    summary: str | None = None
     conversation = None
     if payload.conversation_id is not None:
         conversation = session.scalar(select(Conversation).where(Conversation.id == payload.conversation_id, Conversation.user_id == user.id))
         if conversation is None:
             raise HTTPException(status_code=404, detail="Conversation not found")
-        history = []
-        for m in session.scalars(select(ConversationMessage).where(ConversationMessage.conversation_id == conversation.id).order_by(ConversationMessage.sequence)).all():
-            if m.role in {"user", "assistant"}:
-                item: dict[str, object] = {"role": m.role, "content": m.content}
-                if m.tool_calls:
-                    item["tool_calls"] = m.tool_calls
-                history.append(item)
-            elif m.role == "tool" and m.tool_call_id:
-                history.append({"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content})
         # Reserve and commit the user turn before external calls; lock ends at commit.
         locked = session.scalar(select(Conversation).where(Conversation.id == conversation.id).with_for_update())
         next_sequence = (session.scalar(select(func.max(ConversationMessage.sequence)).where(ConversationMessage.conversation_id == conversation.id)) or 0) + 1
@@ -116,12 +110,54 @@ async def chat(
             next_sequence = (session.scalar(select(func.max(ConversationMessage.sequence)).where(ConversationMessage.conversation_id == conversation.id)) or 0) + 1
             session.add(ConversationMessage(conversation_id=locked.id, sequence=next_sequence, role="user", content=payload.message))
             session.commit()
+        # Summarize only when there are enough stored messages to move older
+        # context behind the rolling summary. No database lock is held in Groq.
+        stored = session.scalars(select(ConversationMessage).where(ConversationMessage.conversation_id == conversation.id).order_by(ConversationMessage.sequence)).all()
+        if len(stored) >= settings.conversation_summary_threshold:
+            old_marker = conversation.summary_through_sequence
+            cutoff_index = max(0, len(stored) - settings.conversation_recent_message_limit)
+            eligible = [m for m in stored[:cutoff_index] if old_marker is None or m.sequence > old_marker]
+            if eligible:
+                base_summary = conversation.summary
+                try:
+                    updated_summary = await summarize_conversation(base_summary, [{"role": m.role, "content": m.content} for m in eligible])
+                except Exception:
+                    # A summary is an optimization. Provider/configuration
+                    # failures must not prevent the bounded chat turn.
+                    updated_summary = None
+                if updated_summary:
+                    result = session.execute(update(Conversation).where(
+                        Conversation.id == conversation.id,
+                        Conversation.summary_through_sequence == old_marker,
+                        Conversation.summary.is_(None) if base_summary is None else Conversation.summary == base_summary,
+                    ).values(summary=updated_summary, summary_through_sequence=eligible[-1].sequence))
+                    session.commit()
+                    if result.rowcount == 1:
+                        conversation.summary = updated_summary
+                        conversation.summary_through_sequence = eligible[-1].sequence
+                    else:
+                        session.refresh(conversation)
+        summary = conversation.summary
+        marker = conversation.summary_through_sequence or 0
+        # Keep the current turn as the explicit final user message in the service.
+        recent = [m for m in stored if m.sequence > marker and m.sequence != stored[-1].sequence][-settings.conversation_recent_message_limit:]
+        for m in recent:
+            if m.role in {"user", "assistant"}:
+                item: dict[str, object] = {"role": m.role, "content": m.content}
+                if m.tool_calls:
+                    item["tool_calls"] = m.tool_calls
+                history.append(item)
+            elif m.role == "tool" and m.tool_call_id:
+                history.append({"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content})
     activity: list[dict[str, object]] = []
     try:
         if conversation is None:
             reply = await send_message_with_tools(payload.message, credentials.credentials)
         else:
-            reply = await send_message_with_tools(payload.message, credentials.credentials, history=history, activity=activity)
+            if summary:
+                reply = await send_message_with_tools(payload.message, credentials.credentials, history=history, activity=activity, summary=summary)
+            else:
+                reply = await send_message_with_tools(payload.message, credentials.credentials, history=history, activity=activity)
     except AgentConfigurationError as error:
         _persist_activity(session, conversation, user.id, activity)
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from None

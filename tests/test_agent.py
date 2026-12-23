@@ -289,3 +289,90 @@ def test_conversation_chat_rejects_other_owner_and_keeps_failed_user_turn(conver
     with factory() as session:
         rows = session.query(ConversationMessage).filter_by(conversation_id=UUID(cid)).all()
         assert [(row.role, row.content) for row in rows] == [("user", "Keep this")]
+
+
+def test_conversation_summary_threshold_bounds_context_and_preserves_messages(conversation_client, monkeypatch):
+    client, token, _, factory = conversation_client
+    cid = client.post("/api/agent/conversations", headers=_auth(token)).json()["id"]
+    with factory() as session:
+        row = session.get(Conversation, UUID(cid))
+        for n in range(1, 30):
+            session.add(ConversationMessage(conversation_id=row.id, sequence=n, role="user", content=f"old-{n}"))
+        session.commit()
+    monkeypatch.setattr(settings, "conversation_summary_threshold", 30)
+    monkeypatch.setattr(settings, "conversation_recent_message_limit", 20)
+    summarized = {}
+    async def fake_summary(existing, messages):
+        summarized.update(existing=existing, messages=messages)
+        return "Earlier context includes old preferences."
+    received = {}
+    async def fake_chat(message, jwt, *, history, activity, summary=None):
+        received.update(message=message, history=history, summary=summary)
+        return "Answer"
+    monkeypatch.setattr("app.api.routes.agent.summarize_conversation", fake_summary)
+    monkeypatch.setattr("app.api.routes.agent.send_message_with_tools", fake_chat)
+    response = client.post("/api/agent/chat", headers=_auth(token), json={"message": "latest", "conversation_id": cid})
+    assert response.status_code == 200
+    assert summarized["existing"] is None
+    assert [m["content"] for m in summarized["messages"]] == [f"old-{n}" for n in range(1, 11)]
+    assert received["summary"] == "Earlier context includes old preferences."
+    assert len(received["history"]) == 19
+    assert received["history"][0]["content"] == "old-11"
+    assert received["message"] == "latest"
+    with factory() as session:
+        row = session.get(Conversation, UUID(cid))
+        originals = session.query(ConversationMessage).filter_by(conversation_id=row.id).order_by(ConversationMessage.sequence).all()
+        assert row.summary_through_sequence == 10
+        assert len(originals) == 31
+        assert originals[0].content == "old-1"
+
+
+def test_summary_failure_keeps_old_summary_and_uses_bounded_history(conversation_client, monkeypatch):
+    client, token, _, factory = conversation_client
+    cid = client.post("/api/agent/conversations", headers=_auth(token)).json()["id"]
+    with factory() as session:
+        row = session.get(Conversation, UUID(cid))
+        row.summary = "Existing summary"
+        row.summary_through_sequence = 5
+        for n in range(1, 30):
+            session.add(ConversationMessage(conversation_id=row.id, sequence=n, role="user", content=f"msg-{n}"))
+        session.commit()
+    monkeypatch.setattr(settings, "conversation_summary_threshold", 30)
+    async def failed_summary(*_args):
+        raise agent.AgentProviderError("unavailable")
+    received = {}
+    async def fake_chat(message, jwt, *, history, activity, summary=None):
+        received.update(history=history, summary=summary)
+        return "Answer"
+    monkeypatch.setattr("app.api.routes.agent.summarize_conversation", failed_summary)
+    monkeypatch.setattr("app.api.routes.agent.send_message_with_tools", fake_chat)
+    response = client.post("/api/agent/chat", headers=_auth(token), json={"message": "latest", "conversation_id": cid})
+    assert response.status_code == 200
+    assert received["summary"] == "Existing summary"
+    assert len(received["history"]) <= 20
+    with factory() as session:
+        row = session.get(Conversation, UUID(cid))
+        assert (row.summary, row.summary_through_sequence) == ("Existing summary", 5)
+
+
+def test_summary_increment_only_receives_messages_after_marker(conversation_client, monkeypatch):
+    client, token, _, factory = conversation_client
+    cid = client.post("/api/agent/conversations", headers=_auth(token)).json()["id"]
+    with factory() as session:
+        row = session.get(Conversation, UUID(cid))
+        row.summary = "Prior facts"
+        row.summary_through_sequence = 5
+        for n in range(1, 30):
+            session.add(ConversationMessage(conversation_id=row.id, sequence=n, role="user", content=f"msg-{n}"))
+        session.commit()
+    monkeypatch.setattr(settings, "conversation_summary_threshold", 30)
+    got = {}
+    async def fake_summary(existing, messages):
+        got.update(existing=existing, messages=messages)
+        return "Combined facts"
+    async def fake_chat(*_args, **_kwargs): return "Answer"
+    monkeypatch.setattr("app.api.routes.agent.summarize_conversation", fake_summary)
+    monkeypatch.setattr("app.api.routes.agent.send_message_with_tools", fake_chat)
+    assert client.post("/api/agent/chat", headers=_auth(token), json={"message": "latest", "conversation_id": cid}).status_code == 200
+    assert got["existing"] == "Prior facts"
+    assert [m["content"] for m in got["messages"]] == [f"msg-{n}" for n in range(6, 11)]
