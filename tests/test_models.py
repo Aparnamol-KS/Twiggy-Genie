@@ -6,16 +6,18 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import Session
 
-from app.db.models import Base, Cart, CartItem, Diet, Dish, Restaurant, User
+from app.db.models import Base, Cart, CartItem, Conversation, ConversationMessage, Diet, Dish, Restaurant, User
 
 
-def test_all_eight_model_tables_are_registered() -> None:
+def test_all_model_tables_are_registered() -> None:
     assert set(Base.metadata.tables) == {
         "users",
         "restaurants",
         "dishes",
         "carts",
         "cart_items",
+        "conversations",
+        "conversation_messages",
         "orders",
         "order_items",
         "order_confirmations",
@@ -88,13 +90,35 @@ def test_models_create_and_relationships_work_with_sqlite() -> None:
             rating=Decimal("4.2"),
         )
         cart = Cart(user=user, items=[CartItem(dish=dish, quantity=2, unit_price=Decimal("100.00"))])
-        session.add_all([user, restaurant, cart])
+        conversation = Conversation(
+            user=user,
+            messages=[
+                ConversationMessage(sequence=1, role="assistant", content="", tool_calls=[{"id": "call_1"}]),
+                ConversationMessage(
+                    sequence=2,
+                    role="tool",
+                    content='{"ok":true}',
+                    tool_call_id="call_1",
+                    tool_name="view_cart",
+                    tool_result_metadata={"source": "mcp"},
+                ),
+            ],
+        )
+        session.add_all([user, restaurant, cart, conversation])
         session.commit()
 
         assert user.id is not None
         assert isinstance(user.id, uuid.UUID)
         assert cart.items[0].dish.id == "D0001"
+        assert isinstance(conversation.id, uuid.UUID)
+        assert conversation.messages[0].tool_calls == [{"id": "call_1"}]
+        assert conversation.messages[1].tool_call_id == "call_1"
+        assert conversation.messages[1].tool_result_metadata == {"source": "mcp"}
         assert inspect(engine).get_table_names() == sorted(Base.metadata.tables)
+
+        session.add(ConversationMessage(conversation=conversation, sequence=1, role="user", content="duplicate"))
+        with pytest.raises(IntegrityError):
+            session.commit()
 
     engine.dispose()
 

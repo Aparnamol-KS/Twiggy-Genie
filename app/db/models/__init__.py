@@ -1,6 +1,8 @@
 from app.db.models.entities import (
     Cart,
     CartItem,
+    Conversation,
+    ConversationMessage,
     Diet,
     Dish,
     Order,
@@ -16,6 +18,8 @@ __all__ = [
     "Base",
     "Cart",
     "CartItem",
+    "Conversation",
+    "ConversationMessage",
     "Diet",
     "Dish",
     "Order",
