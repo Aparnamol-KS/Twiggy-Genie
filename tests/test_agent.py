@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from uuid import UUID
 
 import anyio
 import httpx
@@ -11,7 +12,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.config import settings
 from app.core.security import create_access_token
-from app.db.models import Base, Diet, User
+from app.db.models import Base, Conversation, ConversationMessage, Diet, User
 from app.db.session import get_db
 from app.main import app
 from app.services import agent
@@ -31,6 +32,10 @@ def agent_client(monkeypatch: pytest.MonkeyPatch):
         session.add(user)
         session.commit()
         user_id = user.id
+        other = User(diet=Diet.VEG, allergens=[], city="Pune")
+        session.add(other)
+        session.commit()
+        other_id = other.id
 
     def override_get_db():
         session: Session = factory()
@@ -43,6 +48,30 @@ def agent_client(monkeypatch: pytest.MonkeyPatch):
     app.dependency_overrides[get_db] = override_get_db
     with TestClient(app) as client:
         yield client, create_access_token(user_id)
+    app.dependency_overrides.clear()
+    engine.dispose()
+
+
+@pytest.fixture
+def conversation_client(monkeypatch: pytest.MonkeyPatch):
+    engine = create_engine("sqlite+pysqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    with factory() as session:
+        users = [User(diet=Diet.VEG, allergens=[], city="Pune") for _ in range(2)]
+        session.add_all(users)
+        session.commit()
+        ids = [user.id for user in users]
+    def override_get_db():
+        session: Session = factory()
+        try:
+            yield session
+        finally:
+            session.close()
+    monkeypatch.setattr(settings, "jwt_secret_key", "agent-test-secret-long-enough-for-hmac-12345")
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as client:
+        yield client, create_access_token(ids[0]), create_access_token(ids[1]), factory
     app.dependency_overrides.clear()
     engine.dispose()
 
@@ -186,3 +215,41 @@ def test_missing_groq_configuration_is_reported_without_fallback(monkeypatch: py
 
     with pytest.raises(agent.AgentConfigurationError, match="not configured"):
         agent.create_groq_client()
+
+
+def test_conversation_lifecycle_is_user_scoped_and_does_not_call_agent(conversation_client, monkeypatch):
+    client, token, other_token, factory = conversation_client
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("Groq/MCP must not be called")
+    monkeypatch.setattr("app.api.routes.agent.send_message_with_tools", forbidden)
+    created = client.post("/api/agent/conversations", headers=_auth(token))
+    assert created.status_code == 201
+    conversation_id = created.json()["id"]
+    assert created.json()["message_count"] == 0
+    assert [item["id"] for item in client.get("/api/agent/conversations", headers=_auth(token)).json()["items"]] == [conversation_id]
+    assert client.get("/api/agent/conversations", headers=_auth(other_token)).json()["items"] == []
+    first = client.post(f"/api/agent/conversations/{conversation_id}/messages", headers=_auth(token), json={"content": "first"})
+    second = client.post(f"/api/agent/conversations/{conversation_id}/messages", headers=_auth(token), json={"content": "second"})
+    assert first.json()["sequence"] == 1
+    assert second.json()["sequence"] == 2
+    detail = client.get(f"/api/agent/conversations/{conversation_id}", headers=_auth(token)).json()
+    assert [m["content"] for m in detail["messages"]] == ["first", "second"]
+    for method, url, kwargs in [("get", f"/api/agent/conversations/{conversation_id}", {}), ("post", f"/api/agent/conversations/{conversation_id}/messages", {"json": {"content": "no"}}), ("delete", f"/api/agent/conversations/{conversation_id}", {})]:
+        assert getattr(client, method)(url, headers=_auth(other_token), **kwargs).status_code == 404
+    assert client.delete(f"/api/agent/conversations/{conversation_id}", headers=_auth(token)).status_code == 204
+    with factory() as session:
+        assert session.query(ConversationMessage).filter_by(conversation_id=UUID(conversation_id)).count() == 0
+        assert session.get(Conversation, UUID(conversation_id)) is None
+
+
+@pytest.mark.parametrize("content", ["", "  \n", "x" * 4001])
+def test_conversation_message_validation(conversation_client, content):
+    client, token, _, _ = conversation_client
+    conversation_id = client.post("/api/agent/conversations", headers=_auth(token)).json()["id"]
+    assert client.post(f"/api/agent/conversations/{conversation_id}/messages", headers=_auth(token), json={"content": content}).status_code == 422
+
+
+@pytest.mark.parametrize("method,path,kwargs", [("post", "/api/agent/conversations", {}), ("get", "/api/agent/conversations", {}), ("get", "/api/agent/conversations/not-a-uuid", {}), ("delete", "/api/agent/conversations/not-a-uuid", {})])
+def test_conversation_routes_require_authentication(conversation_client, method, path, kwargs):
+    client, *_ = conversation_client
+    assert getattr(client, method)(path, **kwargs).status_code == 401
