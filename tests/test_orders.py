@@ -416,3 +416,51 @@ def test_order_endpoints_require_authentication(order_client) -> None:
 
     assert preview.status_code == 401
     assert placement.status_code == 401
+
+
+@pytest.mark.parametrize("price,requires_extra", [(Decimal("1999.99"), False), (Decimal("2000.00"), False), (Decimal("2000.01"), True)])
+def test_high_value_orders_require_separate_explicit_confirmation(order_client, price, requires_extra) -> None:
+    client, session_factory, token_a, _ = order_client
+    with session_factory() as session:
+        dish = session.get(Dish, "D0001")
+        dish.price = price
+        session.commit()
+    _put_item(client, token_a, quantity=1)
+    preview = _preview(client, token_a)
+    attempt = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
+    if not requires_extra:
+        assert attempt.status_code == 201
+        return
+    assert attempt.status_code == 409
+    assert "₹2,000" in attempt.json()["detail"]
+    approved = client.post(f"/api/orders/{preview['confirmation_id']}/confirm-high-value", headers=_auth(token_a))
+    assert approved.status_code == 204
+    placed = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
+    assert placed.status_code == 201
+    assert placed.json()["total_amount"] == 2000.01
+
+
+def test_order_preview_revalidates_profile_after_cart_add(order_client) -> None:
+    client, session_factory, token_a, _ = order_client
+    _put_item(client, token_a, quantity=1)
+    with session_factory() as session:
+        user = session.scalar(select(User).where(User.city == "Pune"))
+        user.allergens = ["gluten"]
+        session.commit()
+    preview = client.post("/api/orders/preview", headers=_auth(token_a))
+    assert preview.status_code == 400
+    assert "allergen" in preview.json()["detail"].lower()
+
+
+def test_order_placement_revalidates_profile_after_preview(order_client) -> None:
+    client, session_factory, token_a, _ = order_client
+    _put_item(client, token_a, quantity=1)
+    preview = _preview(client, token_a)
+    with session_factory() as session:
+        user = session.scalar(select(User).where(User.city == "Pune"))
+        user.allergens = ["gluten"]
+        session.commit()
+    placed = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
+    assert placed.status_code == 400
+    with session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(Order)) == 0

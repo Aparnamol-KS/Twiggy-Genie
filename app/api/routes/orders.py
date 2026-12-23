@@ -22,6 +22,7 @@ from app.core.config import settings
 from app.db.models import Cart, CartItem, Dish, Order, OrderConfirmation, OrderItem, OrderStatus, User
 from app.db.session import get_db
 from app.services.eta import calculate_order_eta
+from app.services.cart import validate_dish_for_user
 
 
 router = APIRouter(prefix="/api/orders", tags=["orders"])
@@ -37,6 +38,7 @@ CANCELLABLE_STATUSES = {
     OrderStatus.ACCEPTED,
     OrderStatus.PREPARING,
 }
+HIGH_VALUE_THRESHOLD = Decimal("2000.00")
 
 
 def _as_order_response(order: Order) -> OrderResponse:
@@ -159,6 +161,8 @@ def preview_order(
         lines = _cart_lines(session, cart.id)
         if not lines:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cart is empty")
+        for _, dish in lines:
+            validate_dish_for_user(user, dish)
 
         confirmation_id = uuid.uuid4()
         expires_at = datetime.now(timezone.utc) + timedelta(
@@ -177,6 +181,42 @@ def preview_order(
         response = _preview_response(confirmation)
         session.commit()
         return response
+    except Exception:
+        session.rollback()
+        raise
+
+
+@router.post("/{confirmation_id}/confirm-high-value", status_code=status.HTTP_204_NO_CONTENT)
+def confirm_high_value_order(
+    confirmation_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> None:
+    """Record a separate authenticated approval after the high total was shown."""
+    try:
+        _lock_user(session, user.id)
+        confirmation = session.scalar(
+            select(OrderConfirmation)
+            .where(OrderConfirmation.confirmation_id == confirmation_id, OrderConfirmation.user_id == user.id)
+            .with_for_update()
+        )
+        if confirmation is None:
+            raise HTTPException(status_code=404, detail="Confirmation not found")
+        if confirmation.consumed_at is not None:
+            raise HTTPException(status_code=409, detail="Confirmation was already used")
+        if _as_utc(confirmation.expires_at) <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=410, detail="Confirmation has expired")
+        snapshot = confirmation.preview_snapshot
+        if snapshot is None or Decimal(snapshot["total"]) <= HIGH_VALUE_THRESHOLD:
+            raise HTTPException(status_code=400, detail="This order does not require high-value confirmation")
+        cart = _active_cart(session, user.id, confirmation.cart_id)
+        lines = _cart_lines(session, cart.id) if cart is not None else []
+        if not lines or _make_snapshot(cart, user, lines) != snapshot:
+            raise HTTPException(status_code=409, detail="Cart changed after preview; request a new preview")
+        for _, dish in lines:
+            validate_dish_for_user(user, dish)
+        confirmation.high_value_confirmed_at = datetime.now(timezone.utc)
+        session.commit()
     except Exception:
         session.rollback()
         raise
@@ -225,6 +265,16 @@ def place_order(
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Cart changed after preview; request a new preview",
+            )
+
+        for _, dish in lines:
+            validate_dish_for_user(user, dish)
+
+        total = Decimal(confirmation.preview_snapshot["total"])
+        if total > HIGH_VALUE_THRESHOLD and confirmation.high_value_confirmed_at is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Order total exceeds ₹2,000. Review the preview and explicitly confirm the high-value order first",
             )
 
         snapshot = confirmation.preview_snapshot

@@ -90,6 +90,19 @@ def test_order_tools_are_registered(mcp_orders) -> None:
     assert place_schema["required"] == ["confirmation_id"]
 
 
+def test_mcp_cannot_bypass_high_value_confirmation(mcp_orders) -> None:
+    server, factory, user_id, _ = mcp_orders
+    with factory() as session:
+        session.get(Dish, "D0001").price = Decimal("2000.01")
+        session.commit()
+    _add_cart_item(factory, user_id, 1)
+    preview = _preview(server, user_id)
+    first = _body(_invoke(server, user_id, "place_order", {"confirmation_id": preview["confirmation_id"]}))
+    second = _body(_invoke(server, user_id, "place_order", {"confirmation_id": preview["confirmation_id"]}))
+    assert first["success"] is False and first["error_status"] == 409
+    assert second["success"] is False and second["error_status"] == 409
+
+
 def test_preview_and_place_order_succeed_and_preserve_snapshots(mcp_orders) -> None:
     server, factory, user_a_id, _ = mcp_orders
     _add_cart_item(factory, user_a_id)

@@ -12,7 +12,7 @@ from app.api.cart_schemas import (
 from app.api.dependencies import get_current_user
 from app.db.models import Cart, CartItem, Dish, User
 from app.db.session import get_db
-from app.services.cart import add_dish_to_cart, cart_response, find_active_cart, lock_user_row
+from app.services.cart import add_dish_to_cart, cart_response, find_active_cart, lock_user_row, validate_dish_for_user
 
 
 router = APIRouter(prefix="/api/cart", tags=["shopping cart"])
@@ -58,6 +58,7 @@ def update_cart_item(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cart item not found")
 
         cart_item, dish = row
+        validate_dish_for_user(user, dish)
         cart_item.quantity = payload.quantity
         cart_item.unit_price = dish.price
         session.commit()

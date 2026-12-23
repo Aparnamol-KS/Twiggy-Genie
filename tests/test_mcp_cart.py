@@ -150,3 +150,13 @@ def test_cart_tools_require_authenticated_request_context(mcp_cart) -> None:
 
     with pytest.raises(UnexpectedToolError):
         anyio.run(server.call_tool, "view_cart", {})
+
+
+def test_mcp_add_enforces_allergen_profile(mcp_cart) -> None:
+    server, factory, user_id, _ = mcp_cart
+    with factory() as session:
+        session.get(User, user_id).allergens = ["gluten"]
+        session.commit()
+    result = _body(_invoke(server, user_id, "add_to_cart", {"dish_id": "D0001", "quantity": 1}))
+    assert result["success"] is False
+    assert "allergen" in result["error"].lower()

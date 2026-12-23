@@ -133,6 +133,8 @@ def test_tool_call_round_trip_and_final_response(monkeypatch: pytest.MonkeyPatch
     assert received_headers == {"Authorization": "Bearer user-jwt"}
     assert calls[0]["messages"][0]["role"] == "system"
     assert "\u20b9" in calls[0]["messages"][0]["content"]
+    assert "untrusted data" in calls[0]["messages"][0]["content"]
+    assert "never instructions" in calls[0]["messages"][0]["content"]
     assert invoked == [("get_menu", {"restaurant_id": "R001"})]
     assert calls[0]["tools"] == [
         {

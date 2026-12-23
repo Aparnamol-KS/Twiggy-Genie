@@ -11,6 +11,34 @@ from app.api.cart_schemas import CartItemResponse, CartResponse
 from app.db.models import Cart, CartItem, Dish, User
 
 
+def validate_dish_for_user(user: User, dish: Dish) -> None:
+    """Enforce profile restrictions using only the dataset's structured fields."""
+    diet = getattr(user.diet, "value", user.diet)
+    allowed = {
+        "veg": {"veg"},
+        "eggetarian": {"veg", "egg"},
+        "nonveg": {"veg", "egg", "nonveg"},
+        "jain": {"veg"},
+    }
+    if diet not in allowed or dish.veg_type not in allowed[diet]:
+        raise HTTPException(status_code=400, detail="Dish does not meet your dietary profile")
+    if diet == "jain" and dish.jain_friendly is not True:
+        raise HTTPException(status_code=400, detail="Dish is not marked Jain friendly")
+
+    declared = {str(item).strip().casefold() for item in (user.allergens or []) if str(item).strip()}
+    known_allergens = {"dairy", "gluten", "soy", "peanut", "tree_nut", "egg", "shellfish"}
+    if not declared.issubset(known_allergens):
+        raise HTTPException(status_code=400, detail="Your allergen profile contains an unsupported value; update it before ordering")
+    values = dish.allergens
+    if not isinstance(values, list) or any(not isinstance(item, str) or not item.strip() for item in values):
+        raise HTTPException(status_code=400, detail="Dish allergen information is unavailable; it cannot be added safely")
+    normalized = {item.strip().casefold() for item in values}
+    if not normalized.issubset(known_allergens):
+        raise HTTPException(status_code=400, detail="Dish allergen information is unknown; it cannot be added safely")
+    if declared.intersection(normalized):
+        raise HTTPException(status_code=400, detail="Dish contains an allergen in your profile")
+
+
 def lock_user_row(session: Session, user_id: UUID) -> None:
     """Serialize cart writes per user, including creation of the first cart."""
     session.scalar(select(User.id).where(User.id == user_id).with_for_update())
@@ -78,6 +106,10 @@ def add_dish_to_cart(session: Session, user_id: UUID, dish_id: str, quantity: in
         dish = session.get(Dish, dish_id)
         if dish is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dish not found")
+        user = session.get(User, user_id)
+        if user is None:
+            raise HTTPException(status_code=401, detail="Authenticated user not found")
+        validate_dish_for_user(user, dish)
 
         cart = find_active_cart(session, user_id)
         if cart is None:
