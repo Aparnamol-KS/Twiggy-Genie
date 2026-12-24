@@ -13,6 +13,12 @@ class Settings(BaseSettings):
     mcp_server_url: str = "http://127.0.0.1:8000/mcp"
     conversation_recent_message_limit: int = Field(default=20, ge=1, le=200)
     conversation_summary_threshold: int = Field(default=30, ge=2, le=10000)
+    cors_origins: list[str] = Field(
+    default_factory=lambda: [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ]
+)
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
