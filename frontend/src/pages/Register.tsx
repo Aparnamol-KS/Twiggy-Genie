@@ -1,18 +1,47 @@
 
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
+import { useAuth } from '../context/AuthContext'
+import type { Diet, RegistrationData } from '../services/api'
 
 function Register() {
     const [showPassword, setShowPassword] = useState(false)
+    const [name, setName] = useState('')
+    const [email, setEmail] = useState('')
+    const [password, setPassword] = useState('')
+    const [city, setCity] = useState('')
+    const [address, setAddress] = useState('')
+    const [diet, setDiet] = useState<Diet | ''>('')
+    const [allergens, setAllergens] = useState<string[]>([])
+    const [budget, setBudget] = useState('')
+    const [submitting, setSubmitting] = useState(false)
+    const [error, setError] = useState('')
+    const { register } = useAuth()
+    const navigate = useNavigate()
+
+    async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
+        e.preventDefault()
+        setError('')
+        setSubmitting(true)
+        const data: RegistrationData = { name, email, password, city, address, diet: diet as Diet, allergens, budget: budget === '' ? null : Number(budget) }
+        try {
+            await register(data)
+            navigate('/chat')
+        } catch (registrationError) {
+            setError(registrationError instanceof Error ? registrationError.message : 'Unable to create your account. Please try again.')
+        } finally {
+            setSubmitting(false)
+        }
+    }
 
     return (
         <main className="min-h-dvh overflow-x-hidden bg-[#111713] px-5 py-6 text-[#F5F3E9] md:px-10">
 
             {/* Brand */}
             <header className="mx-auto flex max-w-7xl items-center justify-between">
-                <a href="/" className="font-heading text-2xl font-extrabold">
+                <Link to="/" className="font-heading text-2xl font-extrabold">
                     twiggy<span className="text-[#B9E769]">.</span>
-                </a>
+                </Link>
 
                 <p className="hidden text-sm text-[#89958A] sm:block">
                     Your personal food companion
@@ -69,13 +98,7 @@ function Register() {
                             </p>
                         </div>
 
-                        <form
-                            onSubmit={(e) => {
-                                e.preventDefault()
-                                alert('Registration UI is ready. Backend integration comes next.')
-                            }}
-                            className="space-y-4"
-                        >
+                        <form onSubmit={handleSubmit} className="space-y-4">
 
                             <div>
                                 <label className="mb-2 block text-sm font-medium">
@@ -83,6 +106,8 @@ function Register() {
                                 </label>
                                 <input
                                     type="text"
+                                    value={name}
+                                    onChange={(e) => setName(e.target.value)}
                                     placeholder="Enter your full name"
                                     required
                                     className="w-full rounded-xl border border-white/10 bg-[#111713] px-4 py-3 text-sm outline-none transition placeholder:text-[#667267] focus:border-[#B9E769]"
@@ -95,6 +120,8 @@ function Register() {
                                 </label>
                                 <input
                                     type="email"
+                                    value={email}
+                                    onChange={(e) => setEmail(e.target.value)}
                                     placeholder="you@example.com"
                                     required
                                     className="w-full rounded-xl border border-white/10 bg-[#111713] px-4 py-3 text-sm outline-none transition placeholder:text-[#667267] focus:border-[#B9E769]"
@@ -109,6 +136,8 @@ function Register() {
                                 <div className="relative">
                                     <input
                                         type={showPassword ? 'text' : 'password'}
+                                        value={password}
+                                        onChange={(e) => setPassword(e.target.value)}
                                         placeholder="Create a password"
                                         required
                                         minLength={8}
@@ -131,16 +160,17 @@ function Register() {
                                 </label>
                                 <select
                                     required
-                                    defaultValue=""
+                                    value={city}
+                                    onChange={(e) => setCity(e.target.value)}
                                     className="w-full rounded-xl border border-white/10 bg-[#111713] px-4 py-3 text-sm text-[#A6B0A5] outline-none focus:border-[#B9E769]"
                                 >
                                     <option value="" disabled>Select your city</option>
-                                    <option>Bengaluru</option>
-                                    <option>Chennai</option>
-                                    <option>Delhi</option>
-                                    <option>Hyderabad</option>
-                                    <option>Mumbai</option>
-                                    <option>Pune</option>
+                                    <option value="Bengaluru">Bengaluru</option>
+                                    <option value="Chennai">Chennai</option>
+                                    <option value="Delhi">Delhi</option>
+                                    <option value="Hyderabad">Hyderabad</option>
+                                    <option value="Mumbai">Mumbai</option>
+                                    <option value="Pune">Pune</option>
                                 </select>
                             </div>
 
@@ -150,7 +180,8 @@ function Register() {
                                 </label>
                                 <select
                                     required
-                                    defaultValue=""
+                                    value={diet}
+                                    onChange={(e) => setDiet(e.target.value as Diet | '')}
                                     className="w-full rounded-xl border border-white/10 bg-[#111713] px-4 py-3 text-sm text-[#A6B0A5] outline-none focus:border-[#B9E769]"
                                 >
                                     <option value="" disabled>Select your preference</option>
@@ -162,6 +193,26 @@ function Register() {
                             </div>
 
                             <div>
+                                <label className="mb-2 block text-sm font-medium">Delivery address</label>
+                                <textarea value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Enter your delivery address" required maxLength={500} rows={3} className="w-full resize-y rounded-xl border border-white/10 bg-[#111713] px-4 py-3 text-sm outline-none transition placeholder:text-[#667267] focus:border-[#B9E769]" />
+                            </div>
+
+                            <fieldset>
+                                <legend className="mb-2 block text-sm font-medium">Allergens (optional)</legend>
+                                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                                    {[
+                                        ['dairy', 'Dairy'], ['gluten', 'Gluten'], ['soy', 'Soy'],
+                                        ['peanut', 'Peanut'], ['tree_nut', 'Tree nuts'], ['egg', 'Egg'], ['shellfish', 'Shellfish'],
+                                    ].map(([value, label]) => (
+                                        <label key={value} className="flex items-center gap-2 text-sm text-[#A6B0A5]">
+                                            <input type="checkbox" value={value} checked={allergens.includes(value)} onChange={(e) => setAllergens((current) => e.target.checked ? [...current, value] : current.filter((item) => item !== value))} className="accent-[#B9E769]" />
+                                            {label}
+                                        </label>
+                                    ))}
+                                </div>
+                            </fieldset>
+
+                            <div>
                                 <label className="mb-2 block text-sm font-medium">
                                     Default food budget (₹)
                                 </label>
@@ -169,16 +220,20 @@ function Register() {
                                     type="number"
                                     min="1"
                                     placeholder="e.g. 500"
-                                    required
+                                    value={budget}
+                                    onChange={(e) => setBudget(e.target.value)}
                                     className="w-full rounded-xl border border-white/10 bg-[#111713] px-4 py-3 text-sm outline-none transition placeholder:text-[#667267] focus:border-[#B9E769]"
                                 />
                             </div>
 
+                            {error && <p role="alert" className="rounded-xl border border-red-400/30 bg-red-400/10 px-4 py-3 text-sm text-red-200">{error}</p>}
+
                             <button
                                 type="submit"
-                                className="w-full rounded-xl bg-[#B9E769] py-3.5 font-heading text-sm font-bold text-[#111713] transition hover:bg-[#C9F486] active:scale-[0.98]"
+                                disabled={submitting}
+                                className="w-full rounded-xl bg-[#B9E769] py-3.5 font-heading text-sm font-bold text-[#111713] transition hover:bg-[#C9F486] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
                             >
-                                Create account <span className="ml-2">→</span>
+                                {submitting ? 'Creating account...' : <>Create account <span className="ml-2">→</span></>}
                             </button>
 
                         </form>

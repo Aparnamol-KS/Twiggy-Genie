@@ -1,0 +1,98 @@
+import axios from 'axios'
+
+export type Diet = 'veg' | 'jain' | 'eggetarian' | 'nonveg'
+
+export interface RegistrationData {
+  name: string
+  email: string
+  password: string
+  city: string
+  address: string
+  diet: Diet
+  allergens: string[]
+  budget: number | null
+}
+
+export interface LoginData {
+  email: string
+  password: string
+}
+
+export interface UserProfile {
+  id: string
+  name: string | null
+  email: string | null
+  city: string
+  address: string | null
+  diet: Diet
+  allergens: string[]
+  budget: number | null
+}
+
+export interface AuthResponse {
+  access_token: string
+  token_type: string
+  user: UserProfile
+}
+
+interface FastApiValidationError {
+  loc?: Array<string | number>
+  msg?: string
+}
+
+interface ApiErrorBody {
+  detail?: string | FastApiValidationError[]
+}
+
+const apiClient = axios.create({
+  baseURL: import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000',
+  headers: { 'Content-Type': 'application/json' },
+})
+
+export function getApiErrorMessage(error: unknown): string {
+  if (axios.isAxiosError<ApiErrorBody>(error)) {
+    const detail = error.response?.data?.detail
+
+    if (typeof detail === 'string') return detail
+    if (Array.isArray(detail)) {
+      return detail
+        .map((item) => {
+          const location = item.loc?.slice(1).join('.')
+          return location ? `${location}: ${item.msg ?? 'Invalid value'}` : item.msg
+        })
+        .filter((message): message is string => Boolean(message))
+        .join('; ') || 'The submitted data is invalid.'
+    }
+
+    return error.message || 'Unable to reach the server.'
+  }
+
+  return error instanceof Error ? error.message : 'An unexpected error occurred.'
+}
+
+async function request<T>(operation: () => Promise<{ data: T }>): Promise<T> {
+  try {
+    const response = await operation()
+    return response.data
+  } catch (error) {
+    throw new Error(getApiErrorMessage(error), { cause: error })
+  }
+}
+
+export function registerUser(data: RegistrationData): Promise<AuthResponse> {
+  return request(() => apiClient.post<AuthResponse>('/api/auth/register', data))
+}
+
+export function loginUser(data: LoginData): Promise<AuthResponse> {
+  return request(() => apiClient.post<AuthResponse>('/api/auth/login', data))
+}
+
+export function getCurrentUser(token: string): Promise<UserProfile> {
+  return request(() =>
+    apiClient.get<UserProfile>('/api/auth/me', {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+  )
+}
+
+export { apiClient }

@@ -1,13 +1,30 @@
-
+﻿
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
+import { useAuth } from '../context/AuthContext'
 
 function Login() {
     const [showPassword, setShowPassword] = useState(false)
+    const [email, setEmail] = useState('')
+    const [password, setPassword] = useState('')
+    const [submitting, setSubmitting] = useState(false)
+    const [error, setError] = useState('')
+    const { login } = useAuth()
+    const navigate = useNavigate()
 
-    function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
+    async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
         e.preventDefault()
-        // Backend authentication will be connected here.
+        setError('')
+        setSubmitting(true)
+
+        try {
+            await login(email, password)
+            navigate('/chat')
+        } catch (loginError) {
+            setError(loginError instanceof Error ? loginError.message : 'Unable to sign in. Please try again.')
+        } finally {
+            setSubmitting(false)
+        }
     }
 
     return (
@@ -88,7 +105,7 @@ function Login() {
                             </h2>
 
                             <p className="mt-2 text-sm text-[#89958A]">
-                                Sign in to continue your delicious journey.
+                                {submitting ? 'Signing in...' : 'Sign in'}
                             </p>
                         </div>
 
@@ -103,6 +120,8 @@ function Login() {
                                 <input
                                     id="email"
                                     type="email"
+                                    value={email}
+                                    onChange={(e) => setEmail(e.target.value)}
                                     placeholder="you@example.com"
                                     autoComplete="email"
                                     required
@@ -129,6 +148,8 @@ function Login() {
                                     <input
                                         id="password"
                                         type={showPassword ? 'text' : 'password'}
+                                        value={password}
+                                        onChange={(e) => setPassword(e.target.value)}
                                         placeholder="Enter your password"
                                         autoComplete="current-password"
                                         required
@@ -154,12 +175,19 @@ function Login() {
                                 Remember me
                             </label>
 
+                            {error && (
+                                <p role="alert" className="rounded-xl border border-red-400/30 bg-red-400/10 px-4 py-3 text-sm text-red-200">
+                                    {error}
+                                </p>
+                            )}
+
                             {/* Submit */}
                             <button
                                 type="submit"
+                                disabled={submitting}
                                 className="w-full rounded-xl bg-[#B9E769] py-3.5 font-heading text-sm font-bold text-[#111713] transition hover:bg-[#C9F486] hover:shadow-lg hover:shadow-[#B9E769]/10 active:scale-[0.98]"
                             >
-                                Sign in <span className="ml-2">→</span>
+                                {submitting ? 'Signing in...' : 'Sign in'}
                             </button>
 
                         </form>
