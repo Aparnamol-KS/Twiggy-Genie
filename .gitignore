@@ -26,5 +26,4 @@ dist/
 *.log
 
 build/
-.uv-env
-.uv-cache-task
+.uv-*
