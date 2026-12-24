@@ -29,6 +29,72 @@ export interface UserProfile {
   budget: number | null
 }
 
+export interface RestaurantSummary {
+  id: string
+  name: string
+  city: string
+  cuisine: string
+  description: string
+  latitude: number
+  longitude: number
+  rating: number
+  open_hours: string
+  is_open: boolean
+  price_band: number
+}
+
+export interface DishDetails {
+  id: string
+  restaurant_id: string
+  name: string
+  veg_type: 'veg' | 'egg' | 'nonveg' | string
+  jain_friendly: boolean
+  spice_level: number
+  allergens: string[]
+  price: number
+  prep_minutes: number
+  rating: number
+}
+
+export interface RestaurantMenu {
+  restaurant: RestaurantSummary
+  dishes: DishDetails[]
+}
+
+export interface CartItemRequest {
+  dish_id: string
+  quantity: number
+}
+
+export interface CartResponse {
+  cart_id: string | null
+  status: string | null
+  items: Array<{
+    dish_id: string
+    name: string
+    quantity: number
+    unit_price: number
+    subtotal: number
+    veg_type: string
+    jain_friendly: boolean
+    allergens: string[]
+    spice_level: number
+    rating: number
+  }>
+  subtotal: number
+  total: number
+}
+
+export interface RestaurantSearchParams {
+  name?: string
+  city?: string
+  cuisine?: string
+  is_open?: boolean
+  min_rating?: number
+  limit?: number
+  offset?: number
+}
+
 export interface AuthResponse {
   access_token: string
   token_type: string
@@ -93,6 +159,38 @@ export function getCurrentUser(token: string): Promise<UserProfile> {
       headers: { Authorization: `Bearer ${token}` },
     }),
   )
+}
+
+export function getRestaurants(params: RestaurantSearchParams = {}): Promise<RestaurantSummary[]> {
+  return request(() => apiClient.get<RestaurantSummary[]>('/api/restaurants', { params }))
+}
+
+export function getRestaurantMenu(restaurantId: string): Promise<RestaurantMenu> {
+  return request(() => apiClient.get<RestaurantMenu>(`/api/restaurants/${restaurantId}/menu`))
+}
+
+export function addCartItem(token: string, data: CartItemRequest): Promise<CartResponse> {
+  return request(() => apiClient.post<CartResponse>('/api/cart/items', data, {
+    headers: { Authorization: `Bearer ${token}` },
+  }))
+}
+
+export function getCart(token: string): Promise<CartResponse> {
+  return request(() => apiClient.get<CartResponse>('/api/cart', {
+    headers: { Authorization: `Bearer ${token}` },
+  }))
+}
+
+export function updateCartItem(token: string, dishId: string, quantity: number): Promise<CartResponse> {
+  return request(() => apiClient.patch<CartResponse>(`/api/cart/items/${dishId}`, { quantity }, {
+    headers: { Authorization: `Bearer ${token}` },
+  }))
+}
+
+export function removeCartItem(token: string, dishId: string): Promise<CartResponse> {
+  return request(() => apiClient.delete<CartResponse>(`/api/cart/items/${dishId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  }))
 }
 
 export { apiClient }
