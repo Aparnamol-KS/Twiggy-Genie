@@ -244,3 +244,72 @@ For each task:
 - Identify untested behaviour and limitations.
 - Do not commit or push unless explicitly asked.
 - Avoid rereading or dumping large unrelated files.
+
+
+
+
+## Frontend Design Guidelines
+
+### Technology Stack
+- React with TypeScript.
+- Vite as the build tool.
+- Tailwind CSS v4 for styling.
+- ESLint for code quality.
+- Use functional React components and hooks.
+
+### Design Direction
+The frontend follows a premium, modern dark food-tech aesthetic.
+
+The existing Login page (`frontend/src/pages/Login.tsx`) is the primary visual reference.
+
+All new pages and components must maintain visual consistency with it.
+
+### Brand Color Palette
+- Main background: #111713
+- Card and panel background: #202A22
+- Authentication card background: #19221B
+- Primary accent: #B9E769
+- Primary text: #F5F3E9
+- Secondary text: #89958A
+- Highlight accent: #F2A65A
+
+Do not introduce unrelated colors or replace the existing palette.
+
+### Typography
+Use the following Google Fonts:
+- Plus Jakarta Sans: headings and brand elements.
+- DM Sans: body text, inputs and general interface content.
+- Playfair Display: occasional decorative accents.
+
+### Styling Rules
+1. Use Tailwind CSS utility classes directly inside TSX components.
+2. Avoid unnecessary CSS files and custom CSS.
+3. Keep index.css limited to global styles, font imports, theme variables and browser resets.
+4. Do not duplicate global styles in App.css.
+5. Use consistent rounded corners, subtle borders and restrained shadows.
+6. Use lime green for primary actions and important highlights.
+7. Maintain generous spacing and clear visual hierarchy.
+8. Avoid excessive gradients, animations and decorative elements.
+
+### Responsive Design
+- Support desktop, tablet and mobile layouts.
+- Use responsive Tailwind breakpoints.
+- Never use fixed heights that cut off content on smaller screens.
+- Allow natural vertical scrolling when required.
+- Hide scrollbar visuals without disabling scrolling.
+- Prevent unwanted horizontal overflow.
+
+### Component Architecture
+- Keep pages and reusable components separate.
+- Avoid unnecessarily large App.tsx files.
+- Reuse existing components and styles wherever practical.
+- Keep components readable and beginner-friendly.
+
+### Important Instructions for Codex
+- Do not redesign or modify the existing Login page unless explicitly requested.
+- Treat the Login page as the source of truth for visual styling.
+- Do not introduce a new design system or change the established color palette.
+- Preserve existing backend APIs and functionality.
+- Inspect existing files before making changes.
+- Implement only the requested scope.
+- Do not modify working functionality unnecessarily.
