@@ -116,6 +116,7 @@ async def _run_protocol_workflow(factory) -> None:
                     tools = tools_result.tools
                     expected_names = {
                         "search_restaurants", "get_menu", "add_to_cart", "view_cart",
+                        "update_cart_item", "remove_from_cart",
                         "preview_order", "place_order", "track_order", "cancel_order",
                     }
                     assert {tool.name for tool in tools} == expected_names
@@ -139,6 +140,27 @@ async def _run_protocol_workflow(factory) -> None:
                     )
                     assert invalid_quantity.is_error is True
 
+                    added = (await client_a.call_tool(
+                        "add_to_cart", {"dish_id": "D0001", "quantity": 2}
+                    )).structured_content
+                    assert added["success"] is True and added["total"] == 171.0
+
+                    set_one = (await client_a.call_tool(
+                        "update_cart_item", {"dish_id": "D0001", "quantity": 1}
+                    )).structured_content
+                    assert set_one["success"] is True and set_one["items"][0]["quantity"] == 1
+                    set_three = (await client_a.call_tool(
+                        "update_cart_item", {"dish_id": "D0001", "quantity": 3}
+                    )).structured_content
+                    assert set_three["success"] is True and set_three["items"][0]["quantity"] == 3
+                    removed = (await client_a.call_tool(
+                        "remove_from_cart", {"dish_id": "D0001"}
+                    )).structured_content
+                    assert removed["success"] is True and removed["items"] == []
+                    missing = (await client_a.call_tool(
+                        "remove_from_cart", {"dish_id": "D0001"}
+                    )).structured_content
+                    assert missing["success"] is False and missing["error"] == "Cart item not found"
                     added = (await client_a.call_tool(
                         "add_to_cart", {"dish_id": "D0001", "quantity": 2}
                     )).structured_content

@@ -138,3 +138,50 @@ def add_dish_to_cart(session: Session, user_id: UUID, dish_id: str, quantity: in
         raise
 
     return cart_response(session, find_active_cart(session, user_id))
+
+
+def update_cart_dish_quantity(session: Session, user_id: UUID, dish_id: str, quantity: int) -> CartResponse:
+    """Set one active-cart line's quantity after rechecking profile restrictions."""
+    if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1:
+        raise HTTPException(status_code=400, detail="Quantity must be a positive integer")
+    try:
+        lock_user_row(session, user_id)
+        row = session.execute(
+            select(CartItem, Dish)
+            .join(Cart, Cart.id == CartItem.cart_id)
+            .join(Dish, Dish.id == CartItem.dish_id)
+            .where(Cart.user_id == user_id, Cart.status == "ACTIVE", CartItem.dish_id == dish_id)
+        ).first()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Cart item not found")
+        cart_item, dish = row
+        user = session.get(User, user_id)
+        if user is None:
+            raise HTTPException(status_code=401, detail="Authenticated user not found")
+        validate_dish_for_user(user, dish)
+        cart_item.quantity = quantity
+        cart_item.unit_price = dish.price
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    return cart_response(session, find_active_cart(session, user_id))
+
+
+def remove_dish_from_cart(session: Session, user_id: UUID, dish_id: str) -> CartResponse:
+    """Remove one dish from only the authenticated user's active cart."""
+    try:
+        lock_user_row(session, user_id)
+        row = session.scalar(
+            select(CartItem)
+            .join(Cart, Cart.id == CartItem.cart_id)
+            .where(Cart.user_id == user_id, Cart.status == "ACTIVE", CartItem.dish_id == dish_id)
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Cart item not found")
+        session.delete(row)
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    return cart_response(session, find_active_cart(session, user_id))

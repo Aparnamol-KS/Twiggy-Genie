@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import anyio
@@ -56,6 +57,28 @@ def test_mcp_tool_schema_is_converted_to_groq_format() -> None:
             "parameters": tool.input_schema,
         },
     }
+
+
+@pytest.mark.parametrize("name", ["update_cart_item", "remove_from_cart"])
+def test_cart_edit_tools_are_compatible_with_groq_and_gemini_discovery(name: str) -> None:
+    tool = SimpleNamespace(
+        name=name,
+        description="Edit one active-cart line",
+        input_schema={"type": "object", "properties": {"dish_id": {"type": "string"}}},
+    )
+    assert agent._groq_tool_definition(tool)["function"]["name"] == name
+    assert agent._gemini_function_declaration(tool)["name"] == name
+
+
+@pytest.mark.parametrize("name", ["update_cart_item", "remove_from_cart"])
+def test_fallback_reuses_completed_cart_edit_result(name: str) -> None:
+    arguments = '{"dish_id":"D0001","quantity":2}' if name == "update_cart_item" else '{"dish_id":"D0001"}'
+    messages = [
+        {"role": "assistant", "tool_calls": [{"id": "edit-once", "function": {"name": name, "arguments": arguments}}]},
+        {"role": "tool", "tool_call_id": "edit-once", "content": '{"success":true}'},
+    ]
+    action_key = (name, json.dumps(json.loads(arguments), sort_keys=True))
+    assert agent._completed_side_effects(messages) == {action_key: '{"success":true}'}
 
 
 def test_tool_call_round_trip_and_final_response(monkeypatch: pytest.MonkeyPatch) -> None:

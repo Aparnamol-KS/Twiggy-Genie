@@ -8,7 +8,13 @@ from pydantic import BaseModel, Field
 
 from app.db.session import SessionLocal
 from app.mcp.auth import get_current_mcp_user_id
-from app.services.cart import add_dish_to_cart, cart_response, find_active_cart
+from app.services.cart import (
+    add_dish_to_cart,
+    cart_response,
+    find_active_cart,
+    remove_dish_from_cart,
+    update_cart_dish_quantity,
+)
 
 
 class CartLineResult(BaseModel):
@@ -49,6 +55,14 @@ def _cart_result(cart) -> CartToolResult:
     )
 
 
+def _cart_error(session, user_id, error: HTTPException) -> CartToolResult:
+    """Report a cart mutation error alongside the user's current cart state."""
+    result = _cart_result(cart_response(session, find_active_cart(session, user_id)))
+    result.success = False
+    result.error = str(error.detail)
+    return result
+
+
 def register_cart_tools(server: MCPServer) -> None:
     """Register active-cart tools on a fresh MCP server."""
 
@@ -86,4 +100,39 @@ def register_cart_tools(server: MCPServer) -> None:
         user_id = get_current_mcp_user_id()
         with SessionLocal() as session:
             cart = cart_response(session, find_active_cart(session, user_id))
+            return _cart_result(cart)
+
+    @server.tool(
+        name="update_cart_item",
+        description="Set one existing active-cart dish to exactly the requested positive quantity. Use this to change its count; it does not add that many more items. Dietary and allergen restrictions are checked again.",
+        structured_output=True,
+    )
+    def update_cart_item(
+        dish_id: Annotated[str, Field(pattern=r"^D\d{4}$")],
+        quantity: Annotated[int, Field(strict=True, ge=1)],
+    ) -> CartToolResult:
+        """Set one existing line's quantity and return the updated cart."""
+        user_id = get_current_mcp_user_id()
+        with SessionLocal() as session:
+            try:
+                cart = update_cart_dish_quantity(session, user_id, dish_id, quantity)
+            except HTTPException as error:
+                return _cart_error(session, user_id, error)
+            return _cart_result(cart)
+
+    @server.tool(
+        name="remove_from_cart",
+        description="Remove exactly one dish from the authenticated user's active cart. Use this to delete the cart line, not to set its quantity to zero.",
+        structured_output=True,
+    )
+    def remove_from_cart(
+        dish_id: Annotated[str, Field(pattern=r"^D\d{4}$")],
+    ) -> CartToolResult:
+        """Remove one existing line and return the updated cart."""
+        user_id = get_current_mcp_user_id()
+        with SessionLocal() as session:
+            try:
+                cart = remove_dish_from_cart(session, user_id, dish_id)
+            except HTTPException as error:
+                return _cart_error(session, user_id, error)
             return _cart_result(cart)

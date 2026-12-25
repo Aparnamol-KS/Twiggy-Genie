@@ -71,7 +71,7 @@ def test_cart_tools_are_registered(mcp_cart) -> None:
     server, _, _, _ = mcp_cart
     tools = anyio.run(server.list_tools)
 
-    assert {tool.name for tool in tools} >= {"add_to_cart", "view_cart"}
+    assert {tool.name for tool in tools} >= {"add_to_cart", "view_cart", "update_cart_item", "remove_from_cart"}
     add_schema = next(tool.input_schema["properties"] for tool in tools if tool.name == "add_to_cart")
     assert set(add_schema) == {"dish_id", "quantity"}
     assert add_schema["quantity"]["minimum"] == 1
@@ -160,3 +160,55 @@ def test_mcp_add_enforces_allergen_profile(mcp_cart) -> None:
     result = _body(_invoke(server, user_id, "add_to_cart", {"dish_id": "D0001", "quantity": 1}))
     assert result["success"] is False
     assert "allergen" in result["error"].lower()
+
+
+def test_update_cart_item_sets_quantity_in_both_directions(mcp_cart) -> None:
+    server, _, user_id, _ = mcp_cart
+    _invoke(server, user_id, "add_to_cart", {"dish_id": "D0001", "quantity": 2})
+    lower = _body(_invoke(server, user_id, "update_cart_item", {"dish_id": "D0001", "quantity": 1}))
+    assert lower["success"] is True and lower["items"][0]["quantity"] == 1
+    higher = _body(_invoke(server, user_id, "update_cart_item", {"dish_id": "D0001", "quantity": 3}))
+    assert higher["success"] is True and higher["items"][0]["quantity"] == 3
+    assert higher["total"] == 30.75
+
+
+@pytest.mark.parametrize("quantity", [0, -1, 1.5, True, "2"])
+def test_update_cart_item_rejects_invalid_quantities(mcp_cart, quantity) -> None:
+    server, _, user_id, _ = mcp_cart
+    with pytest.raises(ToolError, match="Error executing tool"):
+        _invoke(server, user_id, "update_cart_item", {"dish_id": "D0001", "quantity": quantity})
+
+
+def test_remove_from_cart_removes_only_requested_item_and_reports_missing(mcp_cart) -> None:
+    server, _, user_id, _ = mcp_cart
+    _invoke(server, user_id, "add_to_cart", {"dish_id": "D0001", "quantity": 2})
+    removed = _body(_invoke(server, user_id, "remove_from_cart", {"dish_id": "D0001"}))
+    assert removed["success"] is True and removed["empty"] is True and removed["items"] == []
+    missing = _body(_invoke(server, user_id, "remove_from_cart", {"dish_id": "D0001"}))
+    assert missing["success"] is False and missing["error"] == "Cart item not found"
+
+
+def test_cart_update_and_remove_are_user_isolated(mcp_cart) -> None:
+    server, _, user_a_id, user_b_id = mcp_cart
+    _invoke(server, user_a_id, "add_to_cart", {"dish_id": "D0001", "quantity": 2})
+    denied_update = _body(_invoke(server, user_b_id, "update_cart_item", {"dish_id": "D0001", "quantity": 8}))
+    denied_remove = _body(_invoke(server, user_b_id, "remove_from_cart", {"dish_id": "D0001"}))
+    assert denied_update["success"] is False and denied_update["error"] == "Cart item not found"
+    assert denied_remove["success"] is False and denied_remove["error"] == "Cart item not found"
+    assert _body(_invoke(server, user_a_id, "view_cart"))["items"][0]["quantity"] == 2
+
+
+@pytest.mark.parametrize("diet,allergens", [(Diet.JAIN, []), (Diet.VEG, ["gluten"])])
+def test_update_cart_item_rechecks_diet_and_allergen_restrictions(mcp_cart, diet, allergens) -> None:
+    server, factory, user_id, _ = mcp_cart
+    _invoke(server, user_id, "add_to_cart", {"dish_id": "D0001", "quantity": 1})
+    with factory() as session:
+        user = session.get(User, user_id)
+        user.diet = diet
+        user.allergens = allergens
+        if diet == Diet.JAIN:
+            session.get(Dish, "D0001").jain_friendly = False
+        session.commit()
+    result = _body(_invoke(server, user_id, "update_cart_item", {"dish_id": "D0001", "quantity": 2}))
+    assert result["success"] is False
+    assert any(word in result["error"].lower() for word in ("dietary", "jain", "allergen"))
