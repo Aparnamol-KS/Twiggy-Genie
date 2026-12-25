@@ -173,18 +173,18 @@ export default function Chat() {
   const hasVisibleMessages = messages.some((message) => message.role === 'user' || message.role === 'assistant' || message.role === 'tool')
 
   return (
-    <section className="mx-auto grid min-h-[calc(100dvh-130px)] max-w-7xl overflow-hidden rounded-3xl border border-white/10 bg-[#19221B] shadow-2xl lg:grid-cols-[250px_minmax(0,1fr)]">
-      <aside className="border-b border-white/10 bg-[#151D17] p-4 sm:p-5 lg:border-b-0 lg:border-r">
-        <div className="flex items-center justify-between gap-3">
-          <div><p className="text-[10px] font-bold tracking-[0.2em] text-[#89958A]">YOUR GENIE</p><h1 className="mt-1 font-heading text-xl font-extrabold">Conversations</h1></div>
-          <button type="button" onClick={startNewChat} disabled={sending} className="rounded-xl bg-[#B9E769] px-3.5 py-2.5 text-xs font-bold text-[#111713] transition hover:bg-[#C9F486] disabled:opacity-50">＋ New chat</button>
+    <section className="mx-auto grid min-h-[calc(100dvh-130px)] max-w-7xl overflow-hidden rounded-3xl border border-white/10 bg-[#19221B] shadow-2xl xl:grid-cols-[220px_minmax(0,1fr)]">
+      <aside className="border-b border-white/10 bg-[#151D17] p-4 sm:p-5 xl:border-b-0 xl:border-r">
+        <div>
+          <p className="text-[10px] font-bold tracking-[0.2em] text-[#89958A]">YOUR GENIE</p><h1 className="mt-1 font-heading text-xl font-extrabold">Conversations</h1>
+          <button type="button" onClick={startNewChat} disabled={sending} className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-[#B9E769] px-4 py-3 text-sm font-bold text-[#111713] transition hover:bg-[#C9F486] disabled:opacity-50">＋ New chat</button>
         </div>
-        <div className="mt-5 max-h-48 space-y-1 overflow-y-auto lg:max-h-[calc(100dvh-290px)]">
+        <div className="mt-5 max-h-48 space-y-2 overflow-y-auto xl:max-h-[calc(100dvh-310px)]">
           {listLoading ? <p role="status" className="px-3 py-4 text-xs text-[#89958A]">Loading conversations…</p> : null}
           {!listLoading && conversations.length === 0 && !listError ? <p className="px-3 py-4 text-xs leading-5 text-[#89958A]">Your saved chats will appear here.</p> : null}
           {conversations.map((conversation) => (
-            <div key={conversation.id} className={`group flex items-center gap-1 rounded-xl ${selectedId === conversation.id ? 'bg-[#B9E769]/10' : 'hover:bg-white/5'}`}>
-              <button type="button" onClick={() => void openConversation(conversation.id)} disabled={sending} className={`min-w-0 flex-1 px-3 py-3 text-left text-xs font-semibold disabled:opacity-50 ${selectedId === conversation.id ? 'text-[#B9E769]' : 'text-[#A6B0A5]'}`}>
+            <div key={conversation.id} className={`group flex items-center gap-1 rounded-xl border ${selectedId === conversation.id ? 'border-[#B9E769]/20 bg-[#B9E769]/10' : 'border-transparent hover:bg-white/5'}`}>
+              <button type="button" onClick={() => void openConversation(conversation.id)} disabled={sending} className={`min-w-0 flex-1 px-3 py-3.5 text-left text-xs font-semibold disabled:opacity-50 ${selectedId === conversation.id ? 'text-[#B9E769]' : 'text-[#A6B0A5]'}`}>
                 <span className="block truncate">{conversationLabel(conversation)}</span>
                 <span className="mt-1 block text-[10px] font-normal text-[#667267]">{conversation.message_count} messages</span>
               </button>
@@ -193,18 +193,18 @@ export default function Chat() {
           ))}
         </div>
         {listError && <div role="alert" className="mt-3 rounded-xl border border-[#F2A65A]/20 bg-[#F2A65A]/5 p-3 text-xs leading-5 text-[#F2A65A]">Couldn’t load saved chats. {listError}<button type="button" onClick={() => void loadConversations()} className="ml-2 font-bold underline">Retry</button></div>}
-        <div className="mt-4 hidden rounded-2xl border border-white/10 bg-[#111713]/60 p-3 lg:block"><p className="text-[10px] font-bold uppercase tracking-wider text-[#89958A]">Your preferences</p><p className="mt-2 text-xs text-[#A6B0A5]">{user?.city} · {user?.diet}</p><p className="mt-1 truncate text-[11px] text-[#667267]">{user?.allergens.length ? `Avoiding ${user.allergens.join(', ')}` : 'No allergens listed'}</p></div>
+        <div className="mt-4 hidden rounded-2xl border border-white/10 bg-[#111713]/60 p-3 xl:block"><p className="text-[10px] font-bold uppercase tracking-wider text-[#89958A]">Your preferences</p><p className="mt-2 text-xs text-[#A6B0A5]">{user?.city} · {user?.diet}</p><p className="mt-1 truncate text-[11px] text-[#667267]">{user?.allergens.length ? `Avoiding ${user.allergens.join(', ')}` : 'No allergens listed'}</p></div>
       </aside>
 
-      <div className="grid min-w-0 bg-[#111713]/60 lg:grid-cols-[minmax(0,1fr)_270px]">
-      <div className="flex min-h-[70dvh] min-w-0 flex-col lg:min-h-0">
+      <div className="grid min-w-0 bg-[#111713]/60 xl:grid-cols-[minmax(0,1fr)_250px]">
+      <div className="flex min-h-[70dvh] min-w-0 flex-col xl:min-h-0">
         <header className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-4 sm:px-6">
           <div className="min-w-0"><p className="text-xs font-bold tracking-[0.16em] text-[#B9E769]">YOUR FOOD COMPANION</p><p className="mt-1 truncate font-heading text-lg font-bold">{selectedId ? conversations.find((item) => item.id === selectedId) ? conversationLabel(conversations.find((item) => item.id === selectedId)!) : 'Your conversation' : 'A little help choosing?'}</p></div>
           <span className="shrink-0 rounded-full border border-[#B9E769]/20 bg-[#B9E769]/5 px-3 py-1.5 text-[10px] font-semibold text-[#B9E769]">● Genie online</span>
         </header>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6 sm:py-7">
-          <details className="mb-4 rounded-2xl border border-white/10 bg-[#19221B] lg:hidden">
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6 sm:py-8">
+          <details className="mb-4 rounded-2xl border border-white/10 bg-[#19221B] xl:hidden">
             <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-semibold">
               <span>Live cart <span className="ml-1 text-xs font-normal text-[#89958A]">{cart ? `· ${cart.items.length} items` : ''}</span></span>
               <span className="text-[#B9E769]">{cart ? `₹${cart.total.toFixed(2)}` : 'View'}</span>
@@ -221,16 +221,16 @@ export default function Chat() {
               <div className="mt-6 grid w-full gap-2 sm:grid-cols-3">{SUGGESTIONS.map((suggestion) => <button key={suggestion} type="button" onClick={() => void handleSend(undefined, suggestion)} disabled={sending || conversationLoading} className="rounded-2xl border border-white/10 bg-[#202A22] px-4 py-3 text-left text-xs leading-5 text-[#A6B0A5] transition hover:border-[#B9E769]/30 hover:text-[#F5F3E9] disabled:opacity-50">{suggestion}<span className="ml-2 text-[#B9E769]">↗</span></button>)}</div>
             </div>
           ) : null}
-          {!conversationLoading && hasVisibleMessages ? <div className="mx-auto max-w-3xl space-y-5">
+          {!conversationLoading && hasVisibleMessages ? <div className="mx-auto max-w-3xl space-y-7">
             {messages.map((message) => {
-              if (message.role === 'tool') return <div key={message.id} className="mx-auto max-w-2xl rounded-xl border border-white/10 bg-[#202A22]/60 px-3 py-2.5 text-xs text-[#89958A]"><span className="mr-2 font-bold uppercase tracking-wide text-[#B9E769]">Tool result</span><span className="whitespace-pre-wrap break-words">{message.content || 'Tool activity recorded.'}</span></div>
+              if (message.role === 'tool') return <div key={message.id} className="mx-auto max-w-2xl rounded-xl border border-white/10 bg-[#202A22]/60 px-4 py-3 text-xs leading-5 text-[#89958A]"><span className="mr-2 font-bold uppercase tracking-wide text-[#B9E769]">Tool result</span><span className="whitespace-pre-wrap break-words">{message.content || 'Tool activity recorded.'}</span></div>
               if (message.role !== 'user' && message.role !== 'assistant') return null
               const isUser = message.role === 'user'
               return <div key={message.id} className={`flex items-end gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}>
                 {!isUser && <span aria-hidden="true" className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#B9E769]/10 text-sm text-[#B9E769]">✦</span>}
-                <article className={`max-w-[88%] rounded-2xl px-4 py-3 sm:max-w-[78%] ${isUser ? 'rounded-br-md bg-[#B9E769] text-[#111713]' : 'rounded-bl-md border border-white/10 bg-[#202A22] text-[#F5F3E9]'}`}>
+                <article className={`max-w-[88%] rounded-2xl px-5 py-4 sm:max-w-[78%] ${isUser ? 'rounded-br-md bg-[#B9E769] text-[#111713]' : 'rounded-bl-md border border-white/10 bg-[#202A22] text-[#F5F3E9]'}`}>
                   <p className={`mb-1 text-[10px] font-bold uppercase tracking-wider ${isUser ? 'text-[#111713]/60' : 'text-[#B9E769]'}`}>{isUser ? 'You' : 'Genie'}</p>
-                  <p className="whitespace-pre-wrap break-words text-sm leading-6">{message.content}</p>
+                  <p className="whitespace-pre-wrap break-words text-sm leading-7">{message.content}</p>
                   <p className={`mt-2 text-right text-[10px] ${isUser ? 'text-[#111713]/50' : 'text-[#89958A]'}`}>{formatTime(message.created_at)}</p>
                 </article>
               </div>
@@ -240,7 +240,7 @@ export default function Chat() {
           </div> : null}
         </div>
 
-        <div className="border-t border-white/10 bg-[#151D17]/80 px-3 py-3 sm:px-6 sm:py-4">
+        <div className="border-t border-white/10 bg-[#151D17]/80 px-3 py-4 sm:px-6 sm:py-5">
           {error && <div role="alert" className="mx-auto mb-3 flex max-w-3xl flex-wrap items-center justify-between gap-2 rounded-xl border border-[#F2A65A]/20 bg-[#F2A65A]/5 px-3 py-2.5 text-xs text-[#F2A65A]"><span>{error}</span><button type="button" onClick={() => setError('')} className="font-bold text-[#F5F3E9]">Dismiss</button></div>}
           <form onSubmit={(event) => void handleSend(event)} className="mx-auto max-w-3xl">
             <div className="flex items-end gap-2 rounded-2xl border border-white/10 bg-[#202A22] p-2 focus-within:border-[#B9E769]/40">
@@ -251,7 +251,7 @@ export default function Chat() {
           </form>
         </div>
       </div>
-      <aside className="hidden border-l border-white/10 bg-[#151D17] p-4 lg:block">
+      <aside className="hidden border-l border-white/10 bg-[#151D17] p-5 xl:block">
         <CartPanel cart={cart} loading={cartLoading} error={cartError} onRefresh={() => void refreshCart()} />
       </aside>
       </div>
@@ -266,7 +266,7 @@ function CartPanel({ cart, loading, error, onRefresh }: {
   onRefresh: () => void
 }) {
   return (
-    <section aria-label="Live cart" className="rounded-2xl border border-white/10 bg-[#202A22] p-4">
+    <section aria-label="Live cart" className="rounded-2xl border border-white/10 bg-[#202A22] p-5">
       <div className="flex items-center justify-between gap-2">
         <div><p className="text-[10px] font-bold tracking-[0.18em] text-[#B9E769]">LIVE CART</p><h2 className="mt-1 font-heading text-base font-bold">Your picks</h2></div>
         <button type="button" onClick={onRefresh} disabled={loading} aria-label="Refresh cart" title="Refresh cart" className="rounded-lg border border-white/10 px-2.5 py-2 text-xs font-semibold text-[#B9E769] transition hover:bg-white/5 disabled:cursor-wait disabled:opacity-50">{loading ? '…' : '↻'}</button>
@@ -276,10 +276,10 @@ function CartPanel({ cart, loading, error, onRefresh }: {
       {error ? <div role="alert" className="mt-4 rounded-xl border border-[#F2A65A]/20 bg-[#F2A65A]/5 p-3 text-xs leading-5 text-[#F2A65A]"><p>Cart couldn’t be loaded. {error}</p><button type="button" onClick={onRefresh} disabled={loading} className="mt-2 font-bold underline disabled:opacity-50">Try again</button></div> : null}
       {!loading && !error && cart && cart.items.length === 0 ? <p className="py-7 text-center text-xs leading-5 text-[#89958A]">Your cart is empty. Ask Genie to help you find something.</p> : null}
       {cart && cart.items.length > 0 ? <>
-        <ul className="mt-4 max-h-72 space-y-3 overflow-y-auto">
-          {cart.items.map((item) => <li key={item.dish_id} className="border-b border-white/5 pb-3 last:border-0 last:pb-0">
+        <ul className="mt-5 max-h-72 space-y-4 overflow-y-auto">
+          {cart.items.map((item) => <li key={item.dish_id} className="border-b border-white/5 pb-4 last:border-0 last:pb-0">
             <div className="flex items-start justify-between gap-2"><p className="min-w-0 text-xs font-semibold leading-5 text-[#F5F3E9]">{item.name}</p><span className="shrink-0 text-xs font-semibold text-[#B9E769]">₹{item.subtotal.toFixed(2)}</span></div>
-            <p className="mt-1 text-[11px] text-[#89958A]">Qty {item.quantity} · ₹{item.unit_price.toFixed(2)} each</p>
+            <p className="mt-2 text-[11px] leading-5 text-[#89958A]">Qty {item.quantity} · ₹{item.unit_price.toFixed(2)} each</p>
           </li>)}
         </ul>
         {loading && <p role="status" className="mt-3 text-[10px] text-[#89958A]">Updating cart…</p>}
