@@ -12,6 +12,21 @@ import type { OrderPreviewResponse, OrderResponse } from '../services/api'
 
 const HIGH_VALUE_THRESHOLD = 2000
 
+function formatDeliveryTime(minutes: number): string {
+  const hours = Math.floor(minutes / 60)
+  const remainingMinutes = minutes % 60
+
+  if (hours === 0) {
+    return `${minutes} min`
+  }
+
+  if (remainingMinutes === 0) {
+    return `${hours} hr`
+  }
+
+  return `${hours} hr ${remainingMinutes} min`
+}
+
 export default function Checkout() {
   const { token } = useAuth()
   const [preview, setPreview] = useState<OrderPreviewResponse | null>(null)
@@ -119,7 +134,11 @@ export default function Checkout() {
           <div className="mt-4 flex justify-between border-t border-white/10 pt-4 font-heading text-lg font-bold"><span>Total to confirm</span><span className="text-[#B9E769]">₹{preview.total.toFixed(2)}</span></div>
           <div className="mt-4 rounded-xl bg-[#111713]/70 p-3 text-xs leading-5 text-[#A6B0A5]">
             <p className="font-semibold text-[#F5F3E9]">Estimated delivery</p>
-            <p className="mt-1">{preview.eta_available && preview.eta_minutes !== null ? `About ${preview.eta_minutes} minutes` : 'Delivery estimate unavailable'}</p>
+            <p className="mt-1">
+              {preview.eta_available && preview.eta_minutes !== null
+                ? `About ${formatDeliveryTime(preview.eta_minutes)}`
+                : 'Delivery estimate unavailable'}
+            </p>
           </div>
           {expired && <p role="alert" className="mt-4 text-sm text-[#F2A65A]">This preview has expired. Create a fresh preview to continue.</p>}
           <button type="button" disabled={submitting || expired || placementUncertain} onClick={() => void handleConfirm()} className="mt-5 w-full rounded-xl bg-[#B9E769] px-5 py-3.5 text-sm font-bold text-[#111713] transition hover:bg-[#C9F486] disabled:cursor-not-allowed disabled:opacity-50">
@@ -144,7 +163,9 @@ function OrderSuccess({ order }: { order: OrderResponse }) {
         {order.items.map((item, index) => <div key={`${item.dish_id}-${index}`} className="flex flex-wrap justify-between gap-3 rounded-xl bg-[#111713]/70 p-4 text-sm"><span>{item.dish_name} <span className="text-[#89958A]">× {item.quantity}</span></span><span>₹{item.subtotal.toFixed(2)}</span></div>)}
       </div>
       <div className="mt-5 flex justify-between border-t border-white/10 pt-4 font-heading text-lg font-bold"><span>Total</span><span className="text-[#B9E769]">₹{order.total_amount.toFixed(2)}</span></div>
-      <div className="mt-4 rounded-xl border border-white/10 p-4 text-sm"><span className="text-[#89958A]">Estimated arrival: </span>{order.eta_available && order.eta_minutes !== null ? `${order.eta_minutes} minutes` : 'ETA unavailable'}</div>
+      <div className="mt-4 rounded-xl border border-white/10 p-4 text-sm"><span className="text-[#89958A]">Estimated arrival: </span>{order.eta_available && order.eta_minutes !== null
+        ? formatDeliveryTime(order.eta_minutes)
+        : 'ETA unavailable'}</div>
       <div className="mt-7 flex flex-wrap gap-3">
         <Link to="/orders" className="rounded-xl bg-[#B9E769] px-5 py-3 text-sm font-bold text-[#111713] transition hover:bg-[#C9F486]">View My Orders</Link>
         <Link to="/explore" className="rounded-xl border border-white/10 px-5 py-3 text-sm font-semibold text-[#B9E769] transition hover:bg-white/5">Continue exploring</Link>

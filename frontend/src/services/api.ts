@@ -116,6 +116,14 @@ export interface OrderResponse {
   items: OrderPreviewItem[]
 }
 
+
+export interface OrderTrackingResponse {
+  id: string
+  status: string
+  eta_minutes: number | null
+  eta_available: boolean
+}
+
 export interface RestaurantSearchParams {
   name?: string
   city?: string
@@ -241,6 +249,40 @@ export function placeOrder(token: string, confirmationId: string): Promise<Order
     headers: { Authorization: `Bearer ${token}` },
   }))
 }
+
+export function getOrders(token: string): Promise<OrderResponse[]> {
+  return request(() => apiClient.get<OrderResponse[]>('/api/orders', {
+    headers: { Authorization: `Bearer ${token}` },
+  }))
+}
+
+export function getOrder(token: string, orderId: string): Promise<OrderResponse> {
+  return request(() => apiClient.get<OrderResponse>(`/api/orders/${orderId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  }))
+}
+
+export function trackOrder(
+  token: string,
+  orderId: string,
+): Promise<OrderTrackingResponse> {
+  return request(() => apiClient.get<OrderTrackingResponse>(
+    `/api/orders/${orderId}/track`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  ))
+}
+
+export function cancelOrder(
+  token: string,
+  orderId: string,
+): Promise<OrderTrackingResponse> {
+  return request(() => apiClient.post<OrderTrackingResponse>(
+    `/api/orders/${orderId}/cancel`,
+    undefined,
+    { headers: { Authorization: `Bearer ${token}` } },
+  ))
+}
+
 
 export function getApiErrorStatus(error: unknown): number | null {
   const cause = error instanceof Error ? error.cause : error

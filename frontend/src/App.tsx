@@ -9,6 +9,7 @@ import Explore from './pages/Explore'
 import RestaurantDetails from './pages/RestaurantDetails'
 import Cart from './pages/Cart'
 import Checkout from './pages/Checkout'
+import Orders from './pages/Orders'
 import DashboardLayout from './components/DashboardLayout'
 
 function ProtectedRoute({ children }: { children: ReactNode }) {
@@ -43,7 +44,7 @@ function App() {
         <Route path="/restaurants/:restaurantId" element={<RestaurantDetails />} />
         <Route path="/cart" element={<Cart />} />
         <Route path="/checkout" element={<Checkout />} />
-        <Route path="/orders" element={<div className="rounded-3xl border border-white/10 bg-[#202A22] p-8"><h1 className="font-heading text-3xl font-extrabold">My Orders</h1><p className="mt-2 text-sm text-[#89958A]">Your orders are coming soon.</p></div>} />
+        <Route path="/orders" element={<Orders />} />
         <Route path="/profile" element={<div className="rounded-3xl border border-white/10 bg-[#202A22] p-8"><h1 className="font-heading text-3xl font-extrabold">My Profile</h1><p className="mt-2 text-sm text-[#89958A]">Your profile is coming soon.</p></div>} />
       </Route>
 
