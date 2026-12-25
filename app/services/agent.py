@@ -1,6 +1,7 @@
 """Groq chat service and MCP-backed tool-calling loop."""
 
 import json
+import logging
 from typing import Any
 
 import httpx2
@@ -32,6 +33,7 @@ class AgentIterationLimitError(AgentServiceError):
 
 
 MAX_TOOL_ITERATIONS = 5
+logger = logging.getLogger(__name__)
 
 
 def create_groq_client() -> AsyncGroq:
@@ -111,6 +113,163 @@ def _mcp_result_text(result: Any) -> str:
     return "\n".join(content) or "{}"
 
 
+def _is_transient_groq_error(error: APIError) -> bool:
+    """Only rate limits and temporary server responses are eligible for fallback."""
+    status_code = getattr(error, "status_code", None)
+    return status_code == 429 or isinstance(status_code, int) and 500 <= status_code <= 599
+
+
+def _gemini_function_declaration(tool: Any) -> dict[str, object]:
+    """Convert an MCP schema directly to a Gemini function declaration."""
+    return {
+        "name": tool.name,
+        "description": tool.description or "",
+        "parameters": tool.input_schema or {"type": "object", "properties": {}},
+    }
+
+
+def _gemini_history(messages: list[dict[str, object]]) -> tuple[str, list[Any]]:
+    """Translate accumulated OpenAI-style context, including completed tool work."""
+    from google.genai import types
+
+    system_instruction = "\n\n".join(str(item.get("content", "")) for item in messages if item.get("role") == "system")
+    contents: list[Any] = []
+    for item in messages:
+        role = item.get("role")
+        if role == "system":
+            continue
+        if role in {"user", "assistant"}:
+            parts: list[Any] = []
+            if item.get("content"):
+                parts.append(types.Part.from_text(text=str(item["content"])))
+            for call in item.get("tool_calls", []) or []:
+                function = call.get("function", {})
+                try:
+                    arguments = json.loads(function.get("arguments", "{}"))
+                except (TypeError, json.JSONDecodeError):
+                    arguments = {}
+                parts.append(types.Part(function_call=types.FunctionCall(name=function.get("name", ""), args=arguments, id=call.get("id"))))
+            if parts:
+                contents.append(types.Content(role="model" if role == "assistant" else "user", parts=parts))
+        elif role == "tool":
+            try:
+                response = json.loads(str(item.get("content", "{}")))
+            except json.JSONDecodeError:
+                response = {"result": str(item.get("content", ""))}
+            if not isinstance(response, dict):
+                response = {"result": response}
+            contents.append(types.Content(role="user", parts=[types.Part.from_function_response(name=str(item.get("tool_name", "unknown_tool")), response=response, id=item.get("tool_call_id"))]))
+    return system_instruction, contents
+
+
+def _completed_side_effects(messages: list[dict[str, object]]) -> dict[tuple[str, str], str]:
+    """Index completed side-effecting MCP calls so fallback cannot replay them."""
+    side_effect_tools = {"add_to_cart", "place_order", "cancel_order"}
+    pending: dict[str, tuple[str, str]] = {}
+    completed: dict[tuple[str, str], str] = {}
+    for item in messages:
+        if item.get("role") == "assistant":
+            for call in item.get("tool_calls", []) or []:
+                function = call.get("function", {})
+                name = function.get("name", "")
+                if name in side_effect_tools:
+                    try:
+                        arguments = json.dumps(json.loads(function.get("arguments", "{}")), sort_keys=True)
+                    except (TypeError, json.JSONDecodeError):
+                        continue
+                    pending[str(call.get("id", ""))] = (name, arguments)
+        elif item.get("role") == "tool":
+            key = pending.pop(str(item.get("tool_call_id", "")), None)
+            if key is not None:
+                completed[key] = str(item.get("content", "{}"))
+    return completed
+
+
+async def _run_gemini(
+    messages: list[dict[str, object]], tools: list[Any], allowed_tool_names: set[str], mcp_client: Any,
+    activity: list[dict[str, object]] | None,
+) -> str:
+    """Continue the current turn with Gemini while reusing completed MCP results."""
+    if not settings.gemini_api_key:
+        raise AgentProviderError("Genie is temporarily unavailable")
+    from google import genai
+    from google.genai import types
+
+    try:
+        client = genai.Client(api_key=settings.gemini_api_key)
+        system_instruction, contents = _gemini_history(messages)
+        completed_side_effects = _completed_side_effects(messages)
+        declarations = [_gemini_function_declaration(tool) for tool in tools]
+        for _ in range(MAX_TOOL_ITERATIONS):
+            response = await client.aio.models.generate_content(
+                model=settings.gemini_model,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    tools=[types.Tool(function_declarations=declarations)],
+                ),
+            )
+            candidate = response.candidates[0] if response.candidates else None
+            model_content = candidate.content if candidate else None
+            parts = model_content.parts if model_content else []
+            function_calls = [part.function_call for part in parts if getattr(part, "function_call", None)]
+            text_parts = [part.text for part in parts if getattr(part, "text", None)]
+            if not function_calls:
+                reply = "\n".join(text_parts).strip()
+                if not reply:
+                    raise AgentProviderError("Genie could not generate a reply")
+                logger.info("Agent response generated by Gemini")
+                return reply
+
+            contents.append(model_content)
+            if activity is not None:
+                activity.append({
+                    "role": "assistant",
+                    "content": "\n".join(text_parts),
+                    "tool_calls": [
+                        {"id": getattr(call, "id", None) or f"gemini-{len(contents)}-{index}", "type": "function", "function": {"name": call.name, "arguments": json.dumps(dict(call.args or {}))}}
+                        for index, call in enumerate(function_calls)
+                    ],
+                })
+            response_parts = []
+            for index, function_call in enumerate(function_calls):
+                tool_name = function_call.name
+                call_id = getattr(function_call, "id", None) or f"gemini-{len(contents)}-{index}"
+                arguments = dict(function_call.args or {})
+                if tool_name not in allowed_tool_names:
+                    tool_result = json.dumps({"error": "Requested MCP tool is not available"})
+                else:
+                    action_key = (tool_name, json.dumps(arguments, sort_keys=True))
+                    if action_key in completed_side_effects:
+                        tool_result = completed_side_effects[action_key]
+                    else:
+                        try:
+                            result = await mcp_client.call_tool(tool_name, arguments)
+                            tool_result = _mcp_result_text(result)
+                        except Exception:
+                            tool_result = json.dumps({"error": "MCP tool call failed"})
+                        if tool_name in {"add_to_cart", "place_order", "cancel_order"}:
+                            completed_side_effects[action_key] = tool_result
+                if activity is not None:
+                    activity.append({"role": "tool", "content": tool_result, "tool_call_id": call_id, "tool_name": tool_name, "tool_result_metadata": {"is_error": "error" in tool_result.lower()}})
+                try:
+                    parsed_result = json.loads(tool_result)
+                except json.JSONDecodeError:
+                    parsed_result = {"result": tool_result}
+                if not isinstance(parsed_result, dict):
+                    parsed_result = {"result": parsed_result}
+                response_parts.append(types.Part.from_function_response(name=tool_name, response=parsed_result, id=call_id))
+            contents.append(types.Content(role="user", parts=response_parts))
+        raise AgentIterationLimitError("Genie reached the maximum number of tool-calling steps")
+    except AgentServiceError:
+        raise
+    except Exception:
+        raise AgentProviderError("Genie is temporarily unavailable") from None
+    finally:
+        if "client" in locals():
+            await client.aio.aclose()
+
+
 async def send_message_with_tools(message: str, bearer_token: str, history: list[dict[str, str]] | None = None, activity: list[dict[str, object]] | None = None, summary: str | None = None, profile: dict[str, object] | None = None) -> str:
     """Discover and invoke MCP tools through Streamable HTTP until Groq replies."""
     groq_client = create_groq_client()
@@ -152,12 +311,23 @@ async def send_message_with_tools(message: str, bearer_token: str, history: list
                 tools = [_groq_tool_definition(tool) for tool in discovered.tools]
 
                 for _ in range(MAX_TOOL_ITERATIONS):
-                    completion = await groq_client.chat.completions.create(
-                        model=settings.groq_model,
-                        messages=messages,
-                        tools=tools,
-                        tool_choice="auto",
-                    )
+                    try:
+                        completion = await groq_client.chat.completions.create(
+                            model=settings.groq_model,
+                            messages=messages,
+                            tools=tools,
+                            tool_choice="auto",
+                        )
+                    except APIError as error:
+                        if not _is_transient_groq_error(error):
+                            raise AgentProviderError("Genie is temporarily unavailable") from None
+                        logger.warning("Groq returned a transient HTTP %s; continuing with Gemini", getattr(error, "status_code", "unknown"))
+                        try:
+                            return await _run_gemini(messages, discovered.tools, allowed_tool_names, mcp_client, activity)
+                        except AgentServiceError:
+                            raise
+                        except Exception:
+                            raise AgentProviderError("Genie is temporarily unavailable") from None
                     if not completion.choices:
                         raise AgentProviderError("Genie could not generate a reply")
 
@@ -166,6 +336,7 @@ async def send_message_with_tools(message: str, bearer_token: str, history: list
                     if not tool_calls:
                         if not assistant_message.content:
                             raise AgentProviderError("Genie could not generate a reply")
+                        logger.info("Agent response generated by Groq")
                         return assistant_message.content
 
                     messages.append(assistant_message.model_dump(exclude_none=True))

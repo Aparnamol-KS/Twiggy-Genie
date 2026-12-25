@@ -11,6 +11,7 @@ import Cart from './pages/Cart'
 import Checkout from './pages/Checkout'
 import Orders from './pages/Orders'
 import Profile from './pages/Profile'
+import Chat from './pages/Chat'
 import DashboardLayout from './components/DashboardLayout'
 
 function ProtectedRoute({ children }: { children: ReactNode }) {
@@ -40,7 +41,7 @@ function App() {
       <Route path="/register" element={<GuestOnlyRoute><Register /></GuestOnlyRoute>} />
 
       <Route element={<ProtectedRoute><DashboardLayout /></ProtectedRoute>}>
-        <Route path="/chat" element={<div className="rounded-3xl border border-white/10 bg-[#202A22] p-8"><p className="text-xs font-bold tracking-[0.2em] text-[#B9E769]">YOUR FOOD COMPANION</p><h1 className="mt-3 font-heading text-3xl font-extrabold">AI Chat</h1><p className="mt-2 text-sm text-[#89958A]">Your Genie chat is coming soon.</p></div>} />
+        <Route path="/chat" element={<Chat />} />
         <Route path="/explore" element={<Explore />} />
         <Route path="/restaurants/:restaurantId" element={<RestaurantDetails />} />
         <Route path="/cart" element={<Cart />} />

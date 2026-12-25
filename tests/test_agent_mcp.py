@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import anyio
+import httpx
 import pytest
 
 from app.core.config import settings
@@ -481,3 +482,145 @@ def test_undiscovered_tool_name_is_never_executed(monkeypatch: pytest.MonkeyPatc
         "tool_call_id": "unknown-call",
         "content": '{"error": "Requested MCP tool is not available"}',
     }
+
+
+def _provider_harness(monkeypatch, responses):
+    invoked = []
+
+    class FakeHttpClient:
+        def __init__(self, **_kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): return None
+
+    class FakeMCPClient:
+        def __init__(self, _transport): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): return None
+        async def list_tools(self):
+            return SimpleNamespace(tools=[SimpleNamespace(name="view_cart", description="View cart", input_schema={"type": "object", "properties": {}})])
+        async def call_tool(self, name, arguments):
+            invoked.append((name, arguments))
+            return SimpleNamespace(structured_content={"items": [], "total": 0}, content=[], is_error=False)
+
+    class FakeGroqClient:
+        def __init__(self):
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.complete))
+            self.index = 0
+        async def complete(self, **_kwargs):
+            response = responses[self.index]
+            self.index += 1
+            if isinstance(response, Exception):
+                raise response
+            return SimpleNamespace(choices=[SimpleNamespace(message=response)])
+        async def close(self): pass
+
+    monkeypatch.setattr(agent, "create_groq_client", FakeGroqClient)
+    monkeypatch.setattr(agent.httpx2, "AsyncClient", FakeHttpClient)
+    monkeypatch.setattr(agent, "streamable_http_client", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(agent, "Client", FakeMCPClient)
+    monkeypatch.setattr(settings, "gemini_api_key", "test-gemini-key")
+    return invoked
+
+
+class _StatusError(agent.APIError):
+    def __init__(self, status_code):
+        super().__init__("mock provider response", request=httpx.Request("POST", "https://api.groq.com"), body=None)
+        self.status_code = status_code
+
+
+def test_groq_success_does_not_call_gemini(monkeypatch):
+    _provider_harness(monkeypatch, [FakeAssistantMessage(content="Groq reply")])
+    async def forbidden(*_args, **_kwargs):
+        pytest.fail("Gemini should not run when Groq succeeds")
+    monkeypatch.setattr(agent, "_run_gemini", forbidden)
+    assert anyio.run(agent.send_message_with_tools, "hello", "token") == "Groq reply"
+
+
+@pytest.mark.parametrize("status_code", [429, 503])
+def test_transient_groq_errors_fall_back_to_gemini(monkeypatch, status_code):
+    _provider_harness(monkeypatch, [_StatusError(status_code)])
+    called = []
+    async def fallback(messages, *_args):
+        called.append(messages)
+        return "Gemini reply"
+    monkeypatch.setattr(agent, "_run_gemini", fallback)
+    assert anyio.run(agent.send_message_with_tools, "hello", "token") == "Gemini reply"
+    assert called and called[0][-1] == {"role": "user", "content": "hello"}
+
+
+def test_groq_authentication_error_does_not_fall_back(monkeypatch):
+    _provider_harness(monkeypatch, [_StatusError(401)])
+    async def forbidden(*_args, **_kwargs):
+        pytest.fail("Authentication failures must not use fallback")
+    monkeypatch.setattr(agent, "_run_gemini", forbidden)
+    with pytest.raises(agent.AgentProviderError, match="temporarily unavailable"):
+        anyio.run(agent.send_message_with_tools, "hello", "token")
+
+
+def test_gemini_failure_is_a_controlled_provider_error(monkeypatch):
+    _provider_harness(monkeypatch, [_StatusError(429)])
+    async def failed(*_args, **_kwargs):
+        raise RuntimeError("private Gemini details")
+    monkeypatch.setattr(agent, "_run_gemini", failed)
+    with pytest.raises(agent.AgentProviderError, match="temporarily unavailable"):
+        anyio.run(agent.send_message_with_tools, "hello", "token")
+
+
+def test_fallback_receives_completed_tool_result_without_repeating_action(monkeypatch):
+    invoked = _provider_harness(monkeypatch, [
+        FakeAssistantMessage(tool_calls=[_tool_call("done-once", "view_cart", "{}")]),
+        _StatusError(500),
+    ])
+    received = {}
+    async def fallback(messages, *_args):
+        received["messages"] = messages
+        return "Gemini used the cart result"
+    monkeypatch.setattr(agent, "_run_gemini", fallback)
+    activity = []
+    async def run_with_activity():
+        return await agent.send_message_with_tools("Review my cart", "token", activity=activity)
+    result = anyio.run(run_with_activity)
+    assert result == "Gemini used the cart result"
+    assert invoked == [("view_cart", {})]
+    assert received["messages"][-1] == {"role": "tool", "tool_call_id": "done-once", "content": '{"items": [], "total": 0}'}
+    assert [entry["role"] for entry in activity] == ["assistant", "tool"]
+
+
+def test_gemini_reuses_previous_completed_order_action(monkeypatch):
+    from google import genai
+    from google.genai import types
+
+    generated = []
+    class FakeModels:
+        async def generate_content(self, **kwargs):
+            generated.append(kwargs)
+            if len(generated) == 1:
+                part = types.Part(function_call=types.FunctionCall(name="place_order", args={"confirmation_id": "confirmed-id"}, id="gemini-repeat"))
+            else:
+                part = types.Part(text="The existing order result is ready.")
+            return SimpleNamespace(candidates=[SimpleNamespace(content=types.Content(role="model", parts=[part]))])
+    class FakeClient:
+        def __init__(self, *, api_key):
+            assert api_key == "test-gemini-key"
+            self.aio = SimpleNamespace(models=FakeModels(), aclose=self.close)
+        async def close(self): pass
+    monkeypatch.setattr(genai, "Client", FakeClient)
+    monkeypatch.setattr(settings, "gemini_api_key", "test-gemini-key")
+    monkeypatch.setattr(settings, "gemini_model", "test-gemini")
+    invoked = []
+    class FakeMCP:
+        async def call_tool(self, *args):
+            invoked.append(args)
+            return SimpleNamespace(structured_content={"order_id": "O123"}, content=[], is_error=False)
+
+    history = [
+        {"role": "system", "content": "Keep order approval requirements."},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "groq-place", "type": "function", "function": {"name": "place_order", "arguments": '{"confirmation_id":"confirmed-id"}'}}]},
+        {"role": "tool", "tool_call_id": "groq-place", "tool_name": "place_order", "content": '{"order_id":"O123"}'},
+    ]
+    activity = []
+    reply = anyio.run(agent._run_gemini, history, [SimpleNamespace(name="place_order", description="Place order", input_schema={"type": "object"})], {"place_order"}, FakeMCP(), activity)
+    assert reply == "The existing order result is ready."
+    assert invoked == []
+    assert generated[0]["config"].system_instruction == "Keep order approval requirements."
+    assert generated[1]["contents"][-1].parts[0].function_response.response == {"order_id": "O123"}

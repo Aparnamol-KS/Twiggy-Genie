@@ -142,6 +142,40 @@ export interface AuthResponse {
   user: UserProfile
 }
 
+export interface AgentChatRequest {
+  message: string
+  conversation_id?: string | null
+}
+
+export interface AgentChatResponse {
+  reply: string
+}
+
+export interface ConversationSummary {
+  id: string
+  created_at: string
+  updated_at: string
+  message_count: number
+}
+
+export interface ConversationMessage {
+  id: string
+  sequence: number
+  role: string
+  content: string
+  created_at: string
+}
+
+export interface ConversationResponse extends ConversationSummary {
+  messages: ConversationMessage[]
+}
+
+export interface ConversationListResponse {
+  items: ConversationSummary[]
+  limit: number
+  offset: number
+}
+
 interface FastApiValidationError {
   loc?: Array<string | number>
   msg?: string
@@ -289,6 +323,37 @@ export function cancelOrder(
     undefined,
     { headers: { Authorization: `Bearer ${token}` } },
   ))
+}
+
+export function sendAgentMessage(token: string, data: AgentChatRequest): Promise<AgentChatResponse> {
+  return request(() => apiClient.post<AgentChatResponse>('/api/agent/chat', data, {
+    headers: { Authorization: `Bearer ${token}` },
+  }))
+}
+
+export function createConversation(token: string): Promise<ConversationSummary> {
+  return request(() => apiClient.post<ConversationSummary>('/api/agent/conversations', undefined, {
+    headers: { Authorization: `Bearer ${token}` },
+  }))
+}
+
+export function getConversations(token: string, limit = 50, offset = 0): Promise<ConversationListResponse> {
+  return request(() => apiClient.get<ConversationListResponse>('/api/agent/conversations', {
+    params: { limit, offset },
+    headers: { Authorization: `Bearer ${token}` },
+  }))
+}
+
+export function getConversation(token: string, conversationId: string): Promise<ConversationResponse> {
+  return request(() => apiClient.get<ConversationResponse>(`/api/agent/conversations/${conversationId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  }))
+}
+
+export function deleteConversation(token: string, conversationId: string): Promise<void> {
+  return request(() => apiClient.delete<void>(`/api/agent/conversations/${conversationId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  }))
 }
 
 
