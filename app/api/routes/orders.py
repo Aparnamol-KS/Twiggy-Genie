@@ -21,7 +21,7 @@ from app.api.order_schemas import (
 from app.core.config import settings
 from app.db.models import Cart, CartItem, Dish, Order, OrderConfirmation, OrderItem, OrderStatus, User
 from app.db.session import get_db
-from app.services.eta import calculate_order_eta
+from app.services.eta import calculate_order_eta, select_eta_reference_coordinates
 from app.services.cart import validate_dish_for_user
 
 
@@ -150,6 +150,21 @@ def _as_utc(value: datetime) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
+def _user_order_eta(user: User, lines: list[tuple[CartItem, Dish]]) -> int | None:
+    coordinates = select_eta_reference_coordinates(
+        user.city,
+        user.address,
+        user.delivery_latitude,
+        user.delivery_longitude,
+    )
+    latitude, longitude = coordinates if coordinates is not None else (None, None)
+    return calculate_order_eta(
+        latitude,
+        longitude,
+        [(dish.restaurant, dish.prep_minutes) for _, dish in lines],
+    )
+
+
 @router.post("/preview", response_model=OrderPreviewResponse)
 def preview_order(
     user: User = Depends(get_current_user),
@@ -166,11 +181,7 @@ def preview_order(
         for _, dish in lines:
             validate_dish_for_user(user, dish)
 
-        eta = calculate_order_eta(
-            float(user.delivery_latitude) if user.delivery_latitude is not None else None,
-            float(user.delivery_longitude) if user.delivery_longitude is not None else None,
-            [(dish.restaurant, dish.prep_minutes) for _, dish in lines],
-        )
+        eta = _user_order_eta(user, lines)
 
         confirmation_id = uuid.uuid4()
         expires_at = datetime.now(timezone.utc) + timedelta(
@@ -286,11 +297,7 @@ def place_order(
             )
 
         snapshot = confirmation.preview_snapshot
-        eta = calculate_order_eta(
-            float(user.delivery_latitude) if user.delivery_latitude is not None else None,
-            float(user.delivery_longitude) if user.delivery_longitude is not None else None,
-            [(dish.restaurant, dish.prep_minutes) for _, dish in lines],
-        )
+        eta = _user_order_eta(user, lines)
         order = Order(
             order_number=uuid.uuid4(),
             user_id=user.id,

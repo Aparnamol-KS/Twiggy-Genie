@@ -5,9 +5,22 @@ from typing import Iterable
 
 from app.core.config import settings
 from app.db.models import Restaurant
+from app.services.neighbourhood_coordinates import match_neighbourhood_reference
 
 EARTH_RADIUS_KM = 6371.0
 MIN_TRAVEL_MINUTES = 5
+
+
+def select_eta_reference_coordinates(
+    city: str | None,
+    address: str | None,
+    delivery_latitude: float | None,
+    delivery_longitude: float | None,
+) -> tuple[float, float] | None:
+    """Choose stored delivery coordinates or an address-matched ETA reference."""
+    if delivery_latitude is not None and delivery_longitude is not None:
+        return float(delivery_latitude), float(delivery_longitude)
+    return match_neighbourhood_reference(city, address)
 
 
 def haversine_distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:

@@ -23,6 +23,8 @@ from app.db.models import (
 )
 from app.db.session import get_db
 from app.main import app
+from app.api.routes.eval import DEMO_DELIVERY_COORDINATES
+from app.services.eta import calculate_order_eta
 
 
 @pytest.fixture
@@ -181,6 +183,70 @@ def test_order_preview_without_delivery_coordinates_is_unavailable_and_non_mutat
         assert session.scalar(select(func.count()).select_from(CartItem)) == 1
 
 
+def test_neighbourhood_reference_is_used_for_preview_and_placement_without_persisting(order_client) -> None:
+    client, session_factory, token_a, _ = order_client
+    with session_factory() as session:
+        user = session.scalar(select(User).where(User.city == "Pune"))
+        assert user is not None
+        user.address = "Flat 4, Baner, Pune"
+        session.commit()
+    _put_item(client, token_a, quantity=1)
+
+    preview = _preview(client, token_a)
+    placed = client.post(
+        "/api/orders",
+        headers=_auth(token_a),
+        json={"confirmation_id": preview["confirmation_id"]},
+    )
+
+    assert preview["eta_available"] is True
+    assert placed.status_code == 201
+    assert placed.json()["eta_minutes"] == preview["eta_minutes"]
+    with session_factory() as session:
+        user = session.scalar(select(User).where(User.city == "Pune"))
+        order = session.scalar(select(Order))
+        assert user is not None
+        assert user.delivery_latitude is None
+        assert user.delivery_longitude is None
+        assert order is not None and order.eta_minutes == preview["eta_minutes"]
+
+
+def test_unknown_city_without_coordinates_keeps_preview_eta_unavailable(order_client) -> None:
+    client, session_factory, token_a, _ = order_client
+    with session_factory() as session:
+        user = session.scalar(select(User).where(User.city == "Pune"))
+        assert user is not None
+        user.city = "Jaipur"
+        user.address = "Near Baner"
+        session.commit()
+    _put_item(client, token_a, quantity=1)
+
+    preview = _preview(client, token_a)
+
+    assert preview["eta_minutes"] is None
+    assert preview["eta_available"] is False
+
+
+def test_evaluator_city_centre_coordinates_remain_the_eta_reference(order_client) -> None:
+    client, session_factory, _, _ = order_client
+    evaluator_response = client.post(
+        "/api/eval/token",
+        json={"diet": "veg", "allergens": [], "city": "Pune", "budget": 500},
+    )
+    assert evaluator_response.status_code == 200
+    evaluator_token = evaluator_response.json()["token"]
+    _put_item(client, evaluator_token, quantity=1)
+
+    preview = _preview(client, evaluator_token)
+
+    coordinates = DEMO_DELIVERY_COORDINATES["pune"]
+    with session_factory() as session:
+        restaurant = session.get(Restaurant, "R001")
+        assert restaurant is not None
+        expected_eta = calculate_order_eta(*coordinates, [(restaurant, 10)])
+    assert preview["eta_minutes"] == expected_eta
+
+
 def test_order_placement_creates_order_snapshots_and_clears_cart(order_client) -> None:
     client, session_factory, token_a, _ = order_client
     _put_item(client, token_a, "D0001", 2)
@@ -216,8 +282,9 @@ def test_order_placement_calculates_single_restaurant_eta(order_client) -> None:
     with session_factory() as session:
         user = session.scalar(select(User).where(User.city == "Pune"))
         assert user is not None
-        user.delivery_latitude = Decimal("18.520400")
-        user.delivery_longitude = Decimal("73.856700")
+        user.address = "Near Baner"
+        user.delivery_latitude = Decimal("18.520000")
+        user.delivery_longitude = Decimal("73.850000")
         session.commit()
     _put_item(client, token_a, "D0001", 1)
     preview = _preview(client, token_a)
