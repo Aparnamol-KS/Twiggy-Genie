@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import ReactMarkdown, { type Components } from 'react-markdown'
+import remarkBreaks from 'remark-breaks'
+import remarkGfm from 'remark-gfm'
 import { useAuth } from '../context/AuthContext'
 import { Link } from 'react-router-dom'
 import {
@@ -26,6 +29,38 @@ function conversationLabel(conversation: ConversationSummary): string {
 
 function formatTime(value: string): string {
   return new Date(value).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+}
+
+const markdownComponents: Components = {
+  a: ({ href, children }) => (
+    <a href={href} target="_blank" rel="noopener noreferrer" className="text-[#B9E769] underline decoration-[#B9E769]/40 underline-offset-2 hover:decoration-[#B9E769]">
+      {children}
+    </a>
+  ),
+  blockquote: ({ children }) => (
+    <blockquote className="my-4 border-l-2 border-[#B9E769]/50 pl-4 text-[#A6B0A5]">{children}</blockquote>
+  ),
+  code: ({ children, className }) => (
+    <code className={`rounded bg-[#111713] px-1.5 py-0.5 font-mono text-[0.9em] text-[#D7E8B0] ${className ?? ''}`}>
+      {children}
+    </code>
+  ),
+  pre: ({ children }) => (
+    <pre className="my-4 max-w-full overflow-x-auto rounded-xl border border-white/10 bg-[#111713] p-4 text-xs leading-6 text-[#D7E8B0]">
+      {children}
+    </pre>
+  ),
+  table: ({ children }) => (
+    <div className="my-4 max-w-full overflow-x-auto rounded-xl border border-white/10">
+      <table className="w-full min-w-max border-collapse text-left text-xs">{children}</table>
+    </div>
+  ),
+  th: ({ children }) => <th className="border-b border-white/10 bg-[#111713]/70 px-3 py-2.5 font-bold text-[#B9E769]">{children}</th>,
+  td: ({ children }) => <td className="border-b border-white/5 px-3 py-2.5 align-top text-[#F5F3E9] last:border-0">{children}</td>,
+}
+
+function safeMarkdownUrl(url: string): string {
+  return /^(https?:|mailto:|\/|#)/i.test(url) ? url : ''
 }
 
 export default function Chat() {
@@ -230,7 +265,15 @@ export default function Chat() {
                 {!isUser && <span aria-hidden="true" className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#B9E769]/10 text-sm text-[#B9E769]">✦</span>}
                 <article className={`max-w-[88%] rounded-2xl px-5 py-4 sm:max-w-[78%] ${isUser ? 'rounded-br-md bg-[#B9E769] text-[#111713]' : 'rounded-bl-md border border-white/10 bg-[#202A22] text-[#F5F3E9]'}`}>
                   <p className={`mb-1 text-[10px] font-bold uppercase tracking-wider ${isUser ? 'text-[#111713]/60' : 'text-[#B9E769]'}`}>{isUser ? 'You' : 'Genie'}</p>
-                  <p className="whitespace-pre-wrap break-words text-sm leading-7">{message.content}</p>
+                  {isUser ? (
+                    <p className="whitespace-pre-wrap break-words text-sm leading-7">{message.content}</p>
+                  ) : (
+                    <div className="break-words text-sm leading-7 [&_h1]:mb-3 [&_h1]:mt-5 [&_h1]:font-heading [&_h1]:text-xl [&_h1]:font-bold [&_h2]:mb-2 [&_h2]:mt-5 [&_h2]:font-heading [&_h2]:text-lg [&_h2]:font-bold [&_h3]:mb-2 [&_h3]:mt-4 [&_h3]:font-heading [&_h3]:text-base [&_h3]:font-bold [&_li]:my-1 [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:space-y-1 [&_ol]:pl-6 [&_p]:my-3 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_strong]:font-bold [&_strong]:text-[#F5F3E9] [&_ul]:my-3 [&_ul]:list-disc [&_ul]:space-y-1 [&_ul]:pl-6">
+                      <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]} components={markdownComponents} urlTransform={safeMarkdownUrl}>
+                        {message.content}
+                      </ReactMarkdown>
+                    </div>
+                  )}
                   <p className={`mt-2 text-right text-[10px] ${isUser ? 'text-[#111713]/50' : 'text-[#89958A]'}`}>{formatTime(message.created_at)}</p>
                 </article>
               </div>
