@@ -113,8 +113,8 @@ export default function Cart() {
             <p className="text-xs font-bold tracking-[0.18em] text-[#B9E769]">ORDER SUMMARY</p>
             <div className="mt-5 flex justify-between text-sm text-[#A6B0A5]"><span>Subtotal</span><span>₹{cart.subtotal.toFixed(2)}</span></div>
             <div className="mt-4 flex justify-between border-t border-white/10 pt-4 font-heading text-lg font-bold"><span>Total</span><span className="text-[#B9E769]">₹{cart.total.toFixed(2)}</span></div>
-            <button type="button" disabled title="Checkout is coming soon" className="mt-6 w-full cursor-not-allowed rounded-xl bg-[#B9E769]/40 px-5 py-3.5 text-sm font-bold text-[#111713]/70">Checkout coming next</button>
-            <p className="mt-3 text-center text-xs leading-5 text-[#89958A]">Checkout will be available in a future update.</p>
+            <Link to="/checkout" className="mt-6 flex w-full items-center justify-center rounded-xl bg-[#B9E769] px-5 py-3.5 text-sm font-bold text-[#111713] transition hover:bg-[#C9F486]">Proceed to Checkout</Link>
+            <p className="mt-3 text-center text-xs leading-5 text-[#89958A]">You’ll review the order before confirming it.</p>
           </aside>
         </div>
       ) : null}

@@ -125,7 +125,7 @@ def _make_snapshot(cart: Cart, user: User, lines: list[tuple[CartItem, Dish]]) -
     }
 
 
-def _preview_response(confirmation: OrderConfirmation) -> OrderPreviewResponse:
+def _preview_response(confirmation: OrderConfirmation, eta_minutes: int | None) -> OrderPreviewResponse:
     snapshot = confirmation.preview_snapshot
     if snapshot is None:
         raise RuntimeError("Order confirmation has no preview snapshot")
@@ -137,6 +137,8 @@ def _preview_response(confirmation: OrderConfirmation) -> OrderPreviewResponse:
         items=[PreviewItem(**item) for item in snapshot["items"]],
         subtotal=Decimal(snapshot["subtotal"]),
         total=Decimal(snapshot["total"]),
+        eta_minutes=eta_minutes,
+        eta_available=eta_minutes is not None,
     )
 
 
@@ -164,6 +166,12 @@ def preview_order(
         for _, dish in lines:
             validate_dish_for_user(user, dish)
 
+        eta = calculate_order_eta(
+            float(user.delivery_latitude) if user.delivery_latitude is not None else None,
+            float(user.delivery_longitude) if user.delivery_longitude is not None else None,
+            [(dish.restaurant, dish.prep_minutes) for _, dish in lines],
+        )
+
         confirmation_id = uuid.uuid4()
         expires_at = datetime.now(timezone.utc) + timedelta(
             minutes=settings.order_confirmation_expire_minutes
@@ -178,7 +186,7 @@ def preview_order(
         )
         session.add(confirmation)
         session.flush()
-        response = _preview_response(confirmation)
+        response = _preview_response(confirmation, eta)
         session.commit()
         return response
     except Exception:

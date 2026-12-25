@@ -40,6 +40,8 @@ class PreviewOrderToolResult(BaseModel):
     items: list[OrderItemToolResult] = Field(default_factory=list)
     subtotal: float | None = None
     total: float | None = None
+    eta_minutes: int | None = None
+    eta_available: bool | None = None
 
 
 class OrderToolResult(BaseModel):
@@ -139,6 +141,8 @@ def register_order_tools(server: MCPServer) -> None:
                 items=_tool_items(response.items),
                 subtotal=float(response.subtotal),
                 total=float(response.total),
+                eta_minutes=response.eta_minutes,
+                eta_available=response.eta_available,
             )
 
     @server.tool(

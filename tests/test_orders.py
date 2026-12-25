@@ -152,6 +152,8 @@ def test_preview_saves_cart_snapshot_and_returns_confirmation(order_client) -> N
     assert [item["dish_id"] for item in response["items"]] == ["D0001", "D0002"]
     assert response["subtotal"] == 30.7
     assert response["total"] == 30.7
+    assert response["eta_minutes"] is None
+    assert response["eta_available"] is False
     with session_factory() as session:
         confirmation = session.scalar(select(OrderConfirmation))
         assert confirmation is not None
@@ -159,6 +161,24 @@ def test_preview_saves_cart_snapshot_and_returns_confirmation(order_client) -> N
         assert confirmation.preview_snapshot is not None
         assert confirmation.preview_snapshot["items"][0]["unit_price"] == "10.25"
         assert confirmation.consumed_at is None
+        assert session.scalar(select(func.count()).select_from(Order)) == 0
+        assert session.scalar(select(func.count()).select_from(CartItem)) == 2
+
+
+def test_order_preview_without_delivery_coordinates_is_unavailable_and_non_mutating(order_client) -> None:
+    client, session_factory, token_a, _ = order_client
+    _put_item(client, token_a, quantity=2)
+
+    preview = _preview(client, token_a)
+
+    assert preview["eta_minutes"] is None
+    assert preview["eta_available"] is False
+    assert client.get("/api/cart", headers=_auth(token_a)).json()["items"][0]["quantity"] == 2
+    with session_factory() as session:
+        confirmation = session.scalar(select(OrderConfirmation))
+        assert confirmation is not None and confirmation.consumed_at is None
+        assert session.scalar(select(func.count()).select_from(Order)) == 0
+        assert session.scalar(select(func.count()).select_from(CartItem)) == 1
 
 
 def test_order_placement_creates_order_snapshots_and_clears_cart(order_client) -> None:
@@ -201,6 +221,8 @@ def test_order_placement_calculates_single_restaurant_eta(order_client) -> None:
         session.commit()
     _put_item(client, token_a, "D0001", 1)
     preview = _preview(client, token_a)
+    assert preview["eta_minutes"] == 15
+    assert preview["eta_available"] is True
     response = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
     assert response.status_code == 201
     assert response.json()["eta_minutes"] == 15
@@ -231,10 +253,13 @@ def test_multi_restaurant_order_eta_is_maximum_group_eta(order_client) -> None:
     _put_item(client, token_a, "D0001", 1)
     _put_item(client, token_a, "D0003", 1)
     preview = _preview(client, token_a)
+    assert preview["eta_available"] is True
+    assert preview["eta_minutes"] > 20
     response = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
     assert response.status_code == 201
     # Mumbai distance dominates, with its 20 minute prep estimate.
     assert response.json()["eta_minutes"] > 20
+    assert preview["eta_minutes"] == response.json()["eta_minutes"]
 
 
 def test_order_history_detail_tracking_cancel_and_advance_are_owner_scoped(order_client) -> None:

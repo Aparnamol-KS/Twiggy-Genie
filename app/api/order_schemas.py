@@ -35,6 +35,8 @@ class OrderPreviewResponse(BaseModel):
     items: list[PreviewItem]
     subtotal: Decimal
     total: Decimal
+    eta_minutes: int | None
+    eta_available: bool
 
     @field_serializer("subtotal", "total")
     def serialize_decimal(self, value: Decimal) -> float:

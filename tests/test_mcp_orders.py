@@ -115,6 +115,8 @@ def test_preview_and_place_order_succeed_and_preserve_snapshots(mcp_orders) -> N
     assert preview["items"][0]["quantity"] == 2
     assert preview["items"][0]["unit_price"] == 10.25
     assert preview["total"] == 20.5
+    assert preview["eta_minutes"] is None
+    assert preview["eta_available"] is False
 
     placed = _body(
         _invoke(server, user_a_id, "place_order", {"confirmation_id": preview["confirmation_id"]})

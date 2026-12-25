@@ -85,6 +85,37 @@ export interface CartResponse {
   total: number
 }
 
+export interface OrderPreviewItem {
+  dish_id: string
+  dish_name: string
+  quantity: number
+  unit_price: number
+  subtotal: number
+}
+
+export interface OrderPreviewResponse {
+  confirmation_id: string
+  expires_at: string
+  cart_id: string
+  delivery_address: string
+  items: OrderPreviewItem[]
+  subtotal: number
+  total: number
+  eta_minutes: number | null
+  eta_available: boolean
+}
+
+export interface OrderResponse {
+  id: string
+  order_number: string
+  status: string
+  delivery_address: string
+  total_amount: number
+  eta_minutes: number | null
+  eta_available: boolean
+  items: OrderPreviewItem[]
+}
+
 export interface RestaurantSearchParams {
   name?: string
   city?: string
@@ -191,6 +222,29 @@ export function removeCartItem(token: string, dishId: string): Promise<CartRespo
   return request(() => apiClient.delete<CartResponse>(`/api/cart/items/${dishId}`, {
     headers: { Authorization: `Bearer ${token}` },
   }))
+}
+
+export function previewOrder(token: string): Promise<OrderPreviewResponse> {
+  return request(() => apiClient.post<OrderPreviewResponse>('/api/orders/preview', undefined, {
+    headers: { Authorization: `Bearer ${token}` },
+  }))
+}
+
+export function confirmHighValueOrder(token: string, confirmationId: string): Promise<void> {
+  return request(() => apiClient.post<void>(`/api/orders/${confirmationId}/confirm-high-value`, undefined, {
+    headers: { Authorization: `Bearer ${token}` },
+  }))
+}
+
+export function placeOrder(token: string, confirmationId: string): Promise<OrderResponse> {
+  return request(() => apiClient.post<OrderResponse>('/api/orders', { confirmation_id: confirmationId }, {
+    headers: { Authorization: `Bearer ${token}` },
+  }))
+}
+
+export function getApiErrorStatus(error: unknown): number | null {
+  const cause = error instanceof Error ? error.cause : error
+  return axios.isAxiosError(cause) ? cause.response?.status ?? null : null
 }
 
 export { apiClient }
