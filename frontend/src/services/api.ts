@@ -29,6 +29,8 @@ export interface UserProfile {
   budget: number | null
 }
 
+export type ProfileUpdateData = Pick<UserProfile, 'name' | 'city' | 'address' | 'diet' | 'allergens' | 'budget'>
+
 export interface RestaurantSummary {
   id: string
   name: string
@@ -198,6 +200,12 @@ export function getCurrentUser(token: string): Promise<UserProfile> {
       headers: { Authorization: `Bearer ${token}` },
     }),
   )
+}
+
+export function updateCurrentUser(token: string, data: ProfileUpdateData): Promise<UserProfile> {
+  return request(() => apiClient.patch<UserProfile>('/api/auth/me', data, {
+    headers: { Authorization: `Bearer ${token}` },
+  }))
 }
 
 export function getRestaurants(params: RestaurantSearchParams = {}): Promise<RestaurantSummary[]> {

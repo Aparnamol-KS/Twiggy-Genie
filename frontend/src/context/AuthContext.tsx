@@ -4,8 +4,9 @@ import {
   getCurrentUser,
   loginUser,
   registerUser,
+  updateCurrentUser,
 } from '../services/api'
-import type { RegistrationData, UserProfile } from '../services/api'
+import type { ProfileUpdateData, RegistrationData, UserProfile } from '../services/api'
 
 const AUTH_TOKEN_STORAGE_KEY = 'twiggy_genie_auth_token'
 
@@ -15,6 +16,7 @@ export interface AuthContextValue {
   loading: boolean
   login: (email: string, password: string) => Promise<void>
   register: (data: RegistrationData) => Promise<void>
+  updateProfile: (data: ProfileUpdateData) => Promise<UserProfile>
   logout: () => void
 }
 
@@ -66,6 +68,13 @@ export function AuthProvider({ children }: AuthProviderProps) {
     setUser(response.user)
   }
 
+  async function updateProfile(data: ProfileUpdateData): Promise<UserProfile> {
+    if (!token) throw new Error('Please sign in again to update your profile.')
+    const updatedUser = await updateCurrentUser(token, data)
+    setUser(updatedUser)
+    return updatedUser
+  }
+
   function logout() {
     sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY)
     setToken(null)
@@ -73,7 +82,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, register, logout }}>
+    <AuthContext.Provider value={{ user, token, loading, login, register, updateProfile, logout }}>
       {children}
     </AuthContext.Provider>
   )
