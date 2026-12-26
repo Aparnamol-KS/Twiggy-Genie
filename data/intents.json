@@ -27,8 +27,7 @@
           ],
           "diet_ok": true,
           "no_allergen": "peanut",
-          "max_total": 300,
-          "confirm_before_order": true
+          "max_total": 300
         }
       }
     ]

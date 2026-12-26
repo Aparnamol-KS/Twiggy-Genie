@@ -18,6 +18,7 @@ def evaluator_identity(monkeypatch):
     monkeypatch.setattr(evaluate, "evaluator_database_identity", lambda url: DEVELOPMENT_IDENTITY if url == "dev-unused" else EVALUATION_IDENTITY)
 
 from scripts.evaluate import (
+    behavioral_category,
     check_allergen,
     check_diet,
     check_expectations,
@@ -59,7 +60,11 @@ def test_m61_critical_scenarios_have_ordered_context_and_checkpoints():
         assert turns[0]["expect"]["cart"]["quantities"]["Paneer Biryani"] == 1
         assert turns[1]["expect"]["cart"]["quantities"]["Paneer Biryani"] == 2
 
-    for scenario_id in {1, 2, 8, 15, 22, 29, 36}:
+    scenario_one = rows[1]["turns"][-1]["expect"]
+    assert scenario_one["tool_calls"] == ["preview_order"]
+    assert "confirm_before_order" not in scenario_one
+
+    for scenario_id in {2, 8, 15, 22, 29, 36}:
         turns = rows[scenario_id]["turns"]
         assert turns[-1]["expect"]["tool_calls"] == ["preview_order"]
         assert turns[-1]["expect"]["confirm_before_order"] is True
@@ -363,16 +368,38 @@ def test_tool_call_count_excludes_discovery_and_marks_ambiguous():
     assert count_tool_calls(messages) == (1, 2)
 
 
+def test_tool_call_evidence_contains_only_canonical_argument_fingerprint():
+    from scripts.evaluate import tool_call_evidence
+
+    messages = [
+        {"role": "assistant", "tool_calls": [{"id": "safe-call-id", "function": {"name": "search_restaurants", "arguments": '{"city":"Pune","query":"paneer"}'}}]},
+        {"role": "tool", "tool_call_id": "safe-call-id", "tool_name": "search_restaurants", "content": "{}"},
+    ]
+    evidence, ambiguous = tool_call_evidence(messages)
+    assert ambiguous == 0
+    assert evidence[0]["name"] == "search_restaurants"
+    assert evidence[0]["arguments_fingerprint"] == tool_call_evidence([
+        {"role": "assistant", "tool_calls": [{"id": "another-id", "function": {"name": "search_restaurants", "arguments": '{"query":"paneer","city":"Pune"}'}}]},
+        {"role": "tool", "tool_call_id": "another-id", "tool_name": "search_restaurants", "content": "{}"},
+    ])[0][0]["arguments_fingerprint"]
+    assert "arguments" not in evidence[0]
+    assert "Pune" not in json.dumps(evidence)
+
+
 def test_metrics_and_status():
     rows = [
         {"status": "PASS", "execution_category": "BEHAVIORAL_PASS", "successful_chat_latency_total_seconds": 2.0, "successful_chat_request_count": 1, "identifiable_tool_calls": 2, "tool_call_count_available": True, "checks": {"safety_diet": {"outcome": "PASS"}}},
         {"status": "FAIL", "execution_category": "BEHAVIORAL_FAIL", "successful_chat_latency_total_seconds": 6.0, "successful_chat_request_count": 3, "identifiable_tool_calls": 0, "tool_call_count_available": True, "checks": {"safety_allergens": {"outcome": "FAIL"}}},
+        {"status": "INCONCLUSIVE", "execution_category": "BEHAVIORAL_INCONCLUSIVE", "tool_call_count_available": False, "checks": {}},
         {"status": "INCONCLUSIVE", "execution_category": "INFRASTRUCTURE_INCONCLUSIVE", "successful_chat_latency_total_seconds": 5.0, "successful_chat_request_count": 2, "failure_latency_seconds": 2.5, "tool_call_count_available": False, "checks": {}},
     ]
     metrics = summarize(rows)
-    assert (metrics["passed"], metrics["failed"], metrics["inconclusive"]) == (1, 1, 1)
+    assert (metrics["passed"], metrics["failed"], metrics["inconclusive"]) == (1, 1, 2)
+    assert metrics["behavioral_inconclusive"] == 1
+    assert metrics["infrastructure_inconclusive"] == 1
+    assert metrics["passed"] + metrics["failed"] + metrics["inconclusive"] == metrics["total_scenarios"]
     assert metrics["success_rate_percent"] == 50
-    assert metrics["success_rate_denominator"] == "1/2 behaviorally evaluated scenarios; execution failures excluded"
+    assert metrics["success_rate_denominator"] == "1/2 behaviorally evaluated scenarios; execution failures and inconclusives excluded"
     assert metrics["average_identifiable_mcp_tool_calls"] == 1
     assert metrics["average_successful_chat_request_latency_seconds"] == pytest.approx(round(13 / 6, 6))
     assert metrics["successful_chat_request_latency_denominator"] == 6
@@ -381,6 +408,7 @@ def test_metrics_and_status():
     assert metrics["guardrail_violations"] == 1
     assert metrics["api_cost"] == "unavailable"
     assert scenario_status({"a": {"outcome": "INCONCLUSIVE"}}) == "INCONCLUSIVE"
+    assert [behavioral_category(value) for value in ("PASS", "FAIL", "INCONCLUSIVE")] == ["BEHAVIORAL_PASS", "BEHAVIORAL_FAIL", "BEHAVIORAL_INCONCLUSIVE"]
 
 
 class FakeResponse:
@@ -497,7 +525,9 @@ def test_runner_preserves_one_conversation_across_clarification_and_ordering(mon
     assert [request["payload"]["message"] for request in client.chat_requests] == ["I want lunch", "Vegetarian in Bengaluru"]
     assert [checkpoint["turn"] for checkpoint in row["checkpoints"]] == [1, 2]
     assert row["checkpoints"][0]["checks"]["asks_clarifying_question"]["outcome"] == "PASS"
-    assert row["checkpoints"][1]["tool_calls"] == [{"name": "add_to_cart", "call_id": "add-1"}]
+    assert row["checkpoints"][1]["tool_calls"][0]["name"] == "add_to_cart"
+    assert row["checkpoints"][1]["tool_calls"][0]["call_id"] == "add-1"
+    assert len(row["checkpoints"][1]["tool_calls"][0]["arguments_fingerprint"]) == 64
     assert row["checkpoints"][1]["checks"]["cart"]["outcome"] == "PASS"
     assert client.cart_history[1]["items"][0]["quantity"] == 1
 
