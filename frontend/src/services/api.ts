@@ -164,6 +164,12 @@ export interface ConversationMessage {
   role: string
   content: string
   created_at: string
+  // Present in the persisted model, though the current conversation response
+  // schema does not expose these optional activity fields.
+  tool_name?: string | null
+  tool_call_id?: string | null
+  tool_calls?: Array<{ id?: string; type?: string; function?: { name?: string; arguments?: string } }> | null
+  tool_result_metadata?: { is_error?: boolean } | null
 }
 
 export interface ConversationResponse extends ConversationSummary {

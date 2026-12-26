@@ -25,6 +25,7 @@ from app.db.session import get_db
 from app.main import app
 from app.api.routes.eval import DEMO_DELIVERY_COORDINATES
 from app.services.eta import calculate_order_eta
+from app.api.routes.orders import record_conversational_order_approval
 
 
 @pytest.fixture
@@ -131,6 +132,15 @@ def _preview(client: TestClient, token: str) -> dict:
     return response.json()
 
 
+def _approve(session_factory, confirmation_id: str) -> None:
+    with session_factory() as session:
+        confirmation = session.scalar(select(OrderConfirmation).where(OrderConfirmation.confirmation_id == uuid.UUID(confirmation_id)))
+        assert confirmation is not None
+        user = session.get(User, confirmation.user_id)
+        assert user is not None
+        assert record_conversational_order_approval(session, user, uuid.UUID(confirmation_id)) is True
+
+
 def test_preview_rejects_empty_cart(order_client) -> None:
     client, session_factory, token_a, _ = order_client
 
@@ -172,7 +182,6 @@ def test_order_preview_without_delivery_coordinates_is_unavailable_and_non_mutat
     _put_item(client, token_a, quantity=2)
 
     preview = _preview(client, token_a)
-
     assert preview["eta_minutes"] is None
     assert preview["eta_available"] is False
     assert client.get("/api/cart", headers=_auth(token_a)).json()["items"][0]["quantity"] == 2
@@ -193,6 +202,7 @@ def test_neighbourhood_reference_is_used_for_preview_and_placement_without_persi
     _put_item(client, token_a, quantity=1)
 
     preview = _preview(client, token_a)
+    _approve(session_factory, preview["confirmation_id"])
     placed = client.post(
         "/api/orders",
         headers=_auth(token_a),
@@ -222,6 +232,7 @@ def test_unknown_city_without_coordinates_keeps_preview_eta_unavailable(order_cl
     _put_item(client, token_a, quantity=1)
 
     preview = _preview(client, token_a)
+    _approve(session_factory, preview["confirmation_id"])
 
     assert preview["eta_minutes"] is None
     assert preview["eta_available"] is False
@@ -251,6 +262,7 @@ def test_order_placement_creates_order_snapshots_and_clears_cart(order_client) -
     client, session_factory, token_a, _ = order_client
     _put_item(client, token_a, "D0001", 2)
     preview = _preview(client, token_a)
+    _approve(session_factory, preview["confirmation_id"])
 
     placed = client.post(
         "/api/orders",
@@ -288,6 +300,7 @@ def test_order_placement_calculates_single_restaurant_eta(order_client) -> None:
         session.commit()
     _put_item(client, token_a, "D0001", 1)
     preview = _preview(client, token_a)
+    _approve(session_factory, preview["confirmation_id"])
     assert preview["eta_minutes"] == 15
     assert preview["eta_available"] is True
     response = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
@@ -320,6 +333,7 @@ def test_multi_restaurant_order_eta_is_maximum_group_eta(order_client) -> None:
     _put_item(client, token_a, "D0001", 1)
     _put_item(client, token_a, "D0003", 1)
     preview = _preview(client, token_a)
+    _approve(session_factory, preview["confirmation_id"])
     assert preview["eta_available"] is True
     assert preview["eta_minutes"] > 20
     response = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
@@ -330,9 +344,10 @@ def test_multi_restaurant_order_eta_is_maximum_group_eta(order_client) -> None:
 
 
 def test_order_history_detail_tracking_cancel_and_advance_are_owner_scoped(order_client) -> None:
-    client, _, token_a, token_b = order_client
+    client, session_factory, token_a, token_b = order_client
     _put_item(client, token_a)
     preview = _preview(client, token_a)
+    _approve(session_factory, preview["confirmation_id"])
     placed = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
     order_id = placed.json()["id"]
 
@@ -348,9 +363,10 @@ def test_order_history_detail_tracking_cancel_and_advance_are_owner_scoped(order
 
 
 def test_status_progression_and_cancellation_cutoff(order_client) -> None:
-    client, _, token_a, _ = order_client
+    client, session_factory, token_a, _ = order_client
     _put_item(client, token_a)
     preview = _preview(client, token_a)
+    _approve(session_factory, preview["confirmation_id"])
     placed = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
     order_id = placed.json()["id"]
 
@@ -381,6 +397,7 @@ def test_order_item_price_is_a_historical_snapshot(order_client) -> None:
     client, session_factory, token_a, _ = order_client
     _put_item(client, token_a, quantity=1)
     preview = _preview(client, token_a)
+    _approve(session_factory, preview["confirmation_id"])
     response = client.post(
         "/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]}
     )
@@ -412,10 +429,39 @@ def test_placement_requires_valid_confirmation(order_client) -> None:
     assert unknown.status_code == 404
 
 
+def test_backend_rejects_direct_placement_without_recorded_conversational_approval(order_client) -> None:
+    client, session_factory, token_a, _ = order_client
+    _put_item(client, token_a)
+    preview = _preview(client, token_a)
+
+    response = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
+
+    assert response.status_code == 409
+    assert "explicit confirmation" in response.json()["detail"].lower()
+    with session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(Order)) == 0
+
+
+def test_new_preview_invalidates_previous_confirmation_and_approval(order_client) -> None:
+    client, session_factory, token_a, _ = order_client
+    _put_item(client, token_a)
+    first = _preview(client, token_a)
+    _approve(session_factory, first["confirmation_id"])
+    second = _preview(client, token_a)
+
+    old_attempt = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": first["confirmation_id"]})
+    assert old_attempt.status_code == 409
+    assert "already used" in old_attempt.json()["detail"].lower()
+    _approve(session_factory, second["confirmation_id"])
+    placed = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": second["confirmation_id"]})
+    assert placed.status_code == 201
+
+
 def test_expired_confirmation_is_rejected(order_client) -> None:
     client, session_factory, token_a, _ = order_client
     _put_item(client, token_a)
     preview = _preview(client, token_a)
+    _approve(session_factory, preview["confirmation_id"])
     with session_factory() as session:
         confirmation = session.scalar(select(OrderConfirmation))
         assert confirmation is not None
@@ -427,6 +473,9 @@ def test_expired_confirmation_is_rejected(order_client) -> None:
     )
 
     assert response.status_code == 410
+    with session_factory() as session:
+        confirmation = session.scalar(select(OrderConfirmation))
+        assert confirmation is not None and confirmation.conversational_approved_at is None
 
 
 def test_confirmation_cannot_be_used_by_another_user(order_client) -> None:
@@ -450,6 +499,7 @@ def test_consumed_confirmation_cannot_be_reused(order_client) -> None:
     _put_item(client, token_a)
     preview = _preview(client, token_a)
     payload = {"confirmation_id": preview["confirmation_id"]}
+    _approve(session_factory, preview["confirmation_id"])
 
     first = client.post("/api/orders", headers=_auth(token_a), json=payload)
     second = client.post("/api/orders", headers=_auth(token_a), json=payload)
@@ -465,6 +515,7 @@ def test_cart_or_price_change_after_preview_requires_new_preview(order_client, c
     client, session_factory, token_a, _ = order_client
     _put_item(client, token_a)
     preview = _preview(client, token_a)
+    _approve(session_factory, preview["confirmation_id"])
     if change == "quantity":
         client.patch("/api/cart/items/D0001", headers=_auth(token_a), json={"quantity": 3})
     else:
@@ -483,6 +534,7 @@ def test_cart_or_price_change_after_preview_requires_new_preview(order_client, c
         assert session.scalar(select(func.count()).select_from(Order)) == 0
         confirmation = session.scalar(select(OrderConfirmation))
         assert confirmation is not None and confirmation.consumed_at is not None
+        assert confirmation.conversational_approved_at is None
 
 
 def test_duplicate_placement_attempt_cannot_create_two_orders(order_client) -> None:
@@ -490,6 +542,7 @@ def test_duplicate_placement_attempt_cannot_create_two_orders(order_client) -> N
     _put_item(client, token_a)
     preview = _preview(client, token_a)
     payload = {"confirmation_id": preview["confirmation_id"]}
+    _approve(session_factory, preview["confirmation_id"])
 
     first = client.post("/api/orders", headers=_auth(token_a), json=payload)
     retry = client.post("/api/orders", headers=_auth(token_a), json=payload)
@@ -519,6 +572,7 @@ def test_high_value_orders_require_separate_explicit_confirmation(order_client, 
         session.commit()
     _put_item(client, token_a, quantity=1)
     preview = _preview(client, token_a)
+    _approve(session_factory, preview["confirmation_id"])
     attempt = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
     if not requires_extra:
         assert attempt.status_code == 201
@@ -527,6 +581,7 @@ def test_high_value_orders_require_separate_explicit_confirmation(order_client, 
     assert "₹2,000" in attempt.json()["detail"]
     approved = client.post(f"/api/orders/{preview['confirmation_id']}/confirm-high-value", headers=_auth(token_a))
     assert approved.status_code == 204
+    _approve(session_factory, preview["confirmation_id"])
     placed = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
     assert placed.status_code == 201
     assert placed.json()["total_amount"] == 2000.01
@@ -548,6 +603,7 @@ def test_order_placement_revalidates_profile_after_preview(order_client) -> None
     client, session_factory, token_a, _ = order_client
     _put_item(client, token_a, quantity=1)
     preview = _preview(client, token_a)
+    _approve(session_factory, preview["confirmation_id"])
     with session_factory() as session:
         user = session.scalar(select(User).where(User.city == "Pune"))
         user.allergens = ["gluten"]

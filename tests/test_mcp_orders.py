@@ -15,6 +15,7 @@ from app.db.models import Base, CartItem, Diet, Dish, Order, OrderConfirmation, 
 from app.mcp.auth import _current_mcp_user_id
 from app.mcp.server import create_mcp_server
 from app.services.cart import add_dish_to_cart
+from app.api.routes.orders import record_conversational_order_approval
 
 
 @pytest.fixture
@@ -81,6 +82,13 @@ def _preview(server, user_id) -> dict:
     return _body(_invoke(server, user_id, "preview_order"))
 
 
+def _approve(factory, user_id, confirmation_id: str) -> None:
+    with factory() as session:
+        user = session.get(User, user_id)
+        assert user is not None
+        assert record_conversational_order_approval(session, user, UUID(confirmation_id)) is True
+
+
 def test_order_tools_are_registered(mcp_orders) -> None:
     server, _, _, _ = mcp_orders
     tools = anyio.run(server.list_tools)
@@ -108,6 +116,7 @@ def test_preview_and_place_order_succeed_and_preserve_snapshots(mcp_orders) -> N
     _add_cart_item(factory, user_a_id)
 
     preview = _preview(server, user_a_id)
+    _approve(factory, user_a_id, preview["confirmation_id"])
     assert preview["success"] is True
     assert preview["confirmation_id"]
     assert preview["expires_at"]
@@ -174,6 +183,7 @@ def test_invalid_expired_and_reused_confirmations_are_rejected(mcp_orders) -> No
         session.delete(session.scalar(select(OrderConfirmation)))
         session.commit()
     fresh_preview = _preview(server, user_a_id)
+    _approve(factory, user_a_id, fresh_preview["confirmation_id"])
     payload = {"confirmation_id": fresh_preview["confirmation_id"]}
     first = _body(_invoke(server, user_a_id, "place_order", payload))
     second = _body(_invoke(server, user_a_id, "place_order", payload))
@@ -199,6 +209,7 @@ def test_tracking_is_owned_and_returns_items_eta_and_timestamps(mcp_orders) -> N
     server, factory, user_a_id, user_b_id = mcp_orders
     _add_cart_item(factory, user_a_id)
     preview = _preview(server, user_a_id)
+    _approve(factory, user_a_id, preview["confirmation_id"])
     placed = _body(_invoke(server, user_a_id, "place_order", {"confirmation_id": preview["confirmation_id"]}))
 
     tracked = _body(_invoke(server, user_a_id, "track_order", {"order_id": placed["id"]}))
@@ -224,6 +235,7 @@ def test_cancellation_uses_existing_allowed_statuses(mcp_orders) -> None:
     server, factory, user_a_id, _ = mcp_orders
     _add_cart_item(factory, user_a_id)
     preview = _preview(server, user_a_id)
+    _approve(factory, user_a_id, preview["confirmation_id"])
     placed = _body(_invoke(server, user_a_id, "place_order", {"confirmation_id": preview["confirmation_id"]}))
 
     cancelled = _body(_invoke(server, user_a_id, "cancel_order", {"order_id": placed["id"]}))
@@ -232,6 +244,7 @@ def test_cancellation_uses_existing_allowed_statuses(mcp_orders) -> None:
 
     _add_cart_item(factory, user_a_id)
     next_preview = _preview(server, user_a_id)
+    _approve(factory, user_a_id, next_preview["confirmation_id"])
     next_order = _body(
         _invoke(server, user_a_id, "place_order", {"confirmation_id": next_preview["confirmation_id"]})
     )
@@ -255,6 +268,7 @@ def test_other_user_cannot_use_confirmation_or_cancel_order(mcp_orders) -> None:
     )
     assert cross_user_place["success"] is False and cross_user_place["error_status"] == 404
 
+    _approve(factory, user_a_id, preview["confirmation_id"])
     placed = _body(
         _invoke(server, user_a_id, "place_order", {"confirmation_id": preview["confirmation_id"]})
     )

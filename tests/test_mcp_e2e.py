@@ -65,7 +65,7 @@ def mcp_protocol_environment(monkeypatch: pytest.MonkeyPatch):
     engine.dispose()
 
 
-def test_authenticated_mcp_protocol_and_complete_order_workflow(mcp_protocol_environment) -> None:
+def test_authenticated_mcp_protocol_cannot_place_without_agent_approval(mcp_protocol_environment) -> None:
     anyio.run(_run_protocol_workflow, mcp_protocol_environment)
 
 
@@ -177,34 +177,12 @@ async def _run_protocol_workflow(factory) -> None:
                     placed = (await client_a.call_tool(
                         "place_order", {"confirmation_id": preview["confirmation_id"]}
                     )).structured_content
-                    assert placed["success"] is True
-                    assert placed["status"] == "PLACED"
-                    assert placed["eta_available"] is True
-
-                    tracked = (await client_a.call_tool(
-                        "track_order", {"order_id": placed["id"]}
-                    )).structured_content
-                    assert tracked["success"] is True
-                    assert tracked["status"] == "PLACED"
-                    assert tracked["items"][0]["dish_id"] == "D0001"
-
-                    cancelled = (await client_a.call_tool(
-                        "cancel_order", {"order_id": placed["id"]}
-                    )).structured_content
-                    assert cancelled["success"] is True
-                    assert cancelled["status"] == "CANCELLED"
-
-                    http_b, client_b = await connect(token_b)
-                    async with http_b:
-                        async with client_b:
-                            isolated_cart = (await client_b.call_tool("view_cart", {})).structured_content
-                            assert isolated_cart["items"] == []
-                            isolated_order = (await client_b.call_tool(
-                                "track_order", {"order_id": placed["id"]}
-                            )).structured_content
-                            assert isolated_order["success"] is False
-                            assert isolated_order["error_status"] == 404
+                    assert placed["success"] is False
+                    assert placed["error_status"] == 409
+                    assert "explicit confirmation" in placed["error"].lower()
+                    still_in_cart = (await client_a.call_tool("view_cart", {})).structured_content
+                    assert still_in_cart["total"] == 171.0
 
             # Invalid input is a protocol-level tool error, not a server-side direct call.
-            # Verify that the MCP client and endpoint completed the workflow over HTTP above.
+            # Verify that MCP cannot bypass the authenticated agent's approval gate.
 

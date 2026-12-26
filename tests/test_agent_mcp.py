@@ -1,4 +1,5 @@
 import json
+import logging
 from types import SimpleNamespace
 
 import anyio
@@ -180,6 +181,78 @@ def test_tool_call_round_trip_and_final_response(monkeypatch: pytest.MonkeyPatch
     assert client_closed is True
 
 
+def test_large_menu_is_compacted_for_provider_but_preserved_in_activity(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, object]] = []
+    activity: list[dict[str, object]] = []
+    raw_menu = {
+        "success": True,
+        "restaurant": {"id": "R001", "name": "Green Table", "description": "x" * 12000, "latitude": 18.5},
+        "dishes": [
+            {
+                "id": f"D{index:04d}", "name": f"Dish {index}", "price": 125.0,
+                "veg_type": "veg", "jain_friendly": True, "spice_level": 1,
+                "allergens": ["peanut"], "prep_minutes": 15, "rating": 4.5,
+                "description": "unneeded menu copy " * 30,
+            }
+            for index in range(40)
+        ],
+    }
+    raw_text = json.dumps(raw_menu)
+
+    class FakeHttpClient:
+        def __init__(self, **_kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): return None
+
+    class FakeMCPClient:
+        def __init__(self, _transport): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): return None
+        async def list_tools(self):
+            return SimpleNamespace(tools=[SimpleNamespace(name="get_menu", description="Get menu", input_schema={"type": "object"})])
+        async def call_tool(self, *_args):
+            return SimpleNamespace(structured_content=raw_menu, content=[], is_error=False)
+
+    class FakeGroqClient:
+        def __init__(self): self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.complete))
+        async def complete(self, **kwargs):
+            calls.append(kwargs)
+            message = FakeAssistantMessage(tool_calls=[_tool_call("menu-call", "get_menu", '{"restaurant_id":"R001"}')]) if len(calls) == 1 else FakeAssistantMessage(content="Menu ready")
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+        async def close(self): pass
+
+    monkeypatch.setattr(agent, "create_groq_client", FakeGroqClient)
+    monkeypatch.setattr(agent.httpx2, "AsyncClient", FakeHttpClient)
+    monkeypatch.setattr(agent, "streamable_http_client", lambda url, http_client: (url, http_client))
+    monkeypatch.setattr(agent, "Client", FakeMCPClient)
+    monkeypatch.setattr(settings, "mcp_server_url", "http://test/mcp")
+
+    async def run_with_activity():
+        return await agent.send_message_with_tools("Show me the menu", "jwt", activity=activity)
+
+    assert anyio.run(run_with_activity) == "Menu ready"
+
+    provider_result = calls[1]["messages"][-1]["content"]
+    parsed = json.loads(provider_result)
+    assert len(provider_result) < len(raw_text) / 4
+    assert len(parsed["dishes"]) == 40
+    assert parsed["dishes"][0]["allergens"] == ["peanut"]
+    assert parsed["dishes"][0]["price"] == 125.0
+    assert "description" not in parsed["dishes"][0]
+    stored_result = next(item["content"] for item in activity if item.get("role") == "tool")
+    assert stored_result == raw_text
+
+
+def test_long_conversation_history_is_bounded_and_keeps_newest_records() -> None:
+    history = [{"role": "user", "content": f"turn-{index}-" + "x" * 4000} for index in range(20)]
+
+    bounded = agent.bound_conversation_history(history)
+
+    assert len(json.dumps(bounded, ensure_ascii=False)) <= agent.MAX_HISTORY_CONTEXT_CHARS + 100
+    assert bounded[-1]["content"].startswith("turn-19-")
+    assert len(bounded) < len(history)
+
+
 def test_profile_is_in_system_context_and_legacy_service_call_works(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: list[dict[str, object]] = []
 
@@ -346,7 +419,7 @@ def test_tool_call_iteration_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     assert groq_client.count == agent.MAX_TOOL_ITERATIONS
 
 
-def test_mcp_connection_failure_is_sanitized(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_mcp_connection_failure_is_sanitized(caplog, monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeHttpClient:
         def __init__(self, **_kwargs):
             pass
@@ -362,7 +435,10 @@ def test_mcp_connection_failure_is_sanitized(monkeypatch: pytest.MonkeyPatch) ->
             pass
 
         async def __aenter__(self):
-            raise RuntimeError("internal endpoint and token details")
+            raise RuntimeError("internal endpoint and jwt-secret details")
+
+        async def __aexit__(self, *_args):
+            return None
 
     class FakeGroqClient:
         def __init__(self):
@@ -375,12 +451,21 @@ def test_mcp_connection_failure_is_sanitized(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(agent.httpx2, "AsyncClient", FakeHttpClient)
     monkeypatch.setattr(agent, "streamable_http_client", lambda *_args, **_kwargs: object())
     monkeypatch.setattr(agent, "Client", BrokenMCPClient)
+    caplog.set_level(logging.WARNING, logger=agent.__name__)
 
     with pytest.raises(agent.AgentMCPError) as error:
-        anyio.run(agent.send_message_with_tools, "Use a tool", "jwt")
+        async def run():
+            return await agent.send_message_with_tools("Use a tool", "jwt-secret", request_id="req-mcp-discovery")
+        anyio.run(run)
 
     assert str(error.value) == "Genie's tools are temporarily unavailable"
-    assert "token details" not in str(error.value)
+    assert "jwt-secret" not in str(error.value)
+    record = next(item for item in caplog.records if item.getMessage().startswith("MCP request failed"))
+    assert record.failure_type == "discovery_or_transport"
+    assert record.error_type == "RuntimeError"
+    assert record.request_id == "req-mcp-discovery"
+    assert "internal endpoint and [REDACTED] details" in record.error_message
+    assert '"failure_type":"discovery_or_transport"' in caplog.text
 
 
 def test_mcp_tool_failure_is_returned_to_groq_safely(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -507,7 +592,7 @@ def test_undiscovered_tool_name_is_never_executed(monkeypatch: pytest.MonkeyPatc
     }
 
 
-def _provider_harness(monkeypatch, responses):
+def _provider_harness(monkeypatch, responses, tool_error=None, cleanup_error=None, tool_name="view_cart"):
     invoked = []
 
     class FakeHttpClient:
@@ -518,11 +603,16 @@ def _provider_harness(monkeypatch, responses):
     class FakeMCPClient:
         def __init__(self, _transport): pass
         async def __aenter__(self): return self
-        async def __aexit__(self, *_args): return None
+        async def __aexit__(self, *_args):
+            if cleanup_error is not None:
+                raise cleanup_error
+            return None
         async def list_tools(self):
-            return SimpleNamespace(tools=[SimpleNamespace(name="view_cart", description="View cart", input_schema={"type": "object", "properties": {}})])
+            return SimpleNamespace(tools=[SimpleNamespace(name=tool_name, description=tool_name, input_schema={"type": "object", "properties": {"confirmation_id": {"type": "string"}}})])
         async def call_tool(self, name, arguments):
             invoked.append((name, arguments))
+            if tool_error is not None:
+                raise tool_error
             return SimpleNamespace(structured_content={"items": [], "total": 0}, content=[], is_error=False)
 
     class FakeGroqClient:
@@ -545,10 +635,160 @@ def _provider_harness(monkeypatch, responses):
     return invoked
 
 
+@pytest.mark.parametrize("message", [
+    "I want to place this order", "Looks good", "Proceed", "Maybe", "Let me think",
+    "Can you clarify the delivery time?", "Yes, what is the delivery time?", "Add one more item",
+])
+def test_place_order_tool_is_blocked_without_unambiguous_current_turn_approval(monkeypatch, message):
+    preview_id = "0880bb16-3e84-4452-b595-4f9a8a08cb8f"
+    call = FakeAssistantMessage(tool_calls=[_tool_call("place-call", "place_order", json.dumps({"confirmation_id": preview_id}))])
+    invoked = _provider_harness(
+        monkeypatch, [call, FakeAssistantMessage(content="Please confirm clearly.")], tool_name="place_order"
+    )
+    recorded = []
+
+    async def run():
+        return await agent.send_message_with_tools(
+            message, "jwt", eligible_confirmation_id=UUID(preview_id),
+            approval_recorder=lambda confirmation_id: recorded.append(confirmation_id) or True,
+        )
+
+    from uuid import UUID
+    reply = anyio.run(run)
+    assert reply == "Please confirm clearly."
+    assert invoked == []
+    assert recorded == []
+
+
+@pytest.mark.parametrize("message", ["Yes", "Yes, confirm my order", "I confirm", "Confirm the order"])
+def test_clear_current_turn_confirmation_records_approval_for_exact_preview(monkeypatch, message):
+    preview_id = "0880bb16-3e84-4452-b595-4f9a8a08cb8f"
+    call = FakeAssistantMessage(tool_calls=[_tool_call("place-call", "place_order", json.dumps({"confirmation_id": preview_id}))])
+    invoked = _provider_harness(monkeypatch, [call, FakeAssistantMessage(content="Order placed.")], tool_name="place_order")
+    recorded = []
+
+    async def run():
+        return await agent.send_message_with_tools(
+            message, "jwt", eligible_confirmation_id=UUID(preview_id),
+            approval_recorder=lambda confirmation_id: recorded.append(confirmation_id) or True,
+        )
+
+    from uuid import UUID
+    assert anyio.run(run) == "Order placed."
+    assert invoked == [("place_order", {"confirmation_id": preview_id})]
+    assert recorded == [UUID(preview_id)]
+
+
+def test_place_order_requires_exact_eligible_confirmation_id(monkeypatch):
+    stale_id = "0880bb16-3e84-4452-b595-4f9a8a08cb8f"
+    requested_id = "1880bb16-3e84-4452-b595-4f9a8a08cb8f"
+    call = FakeAssistantMessage(tool_calls=[_tool_call("place-call", "place_order", json.dumps({"confirmation_id": requested_id}))])
+    invoked = _provider_harness(monkeypatch, [call, FakeAssistantMessage(content="Please review the latest preview.")], tool_name="place_order")
+    recorded = []
+
+    async def run():
+        return await agent.send_message_with_tools(
+            "Yes", "jwt", eligible_confirmation_id=UUID(stale_id),
+            approval_recorder=lambda confirmation_id: recorded.append(confirmation_id) or True,
+        )
+
+    from uuid import UUID
+    anyio.run(run)
+    assert invoked == []
+    assert recorded == []
+
+
 class _StatusError(agent.APIError):
-    def __init__(self, status_code):
-        super().__init__("mock provider response", request=httpx.Request("POST", "https://api.groq.com"), body=None)
+    def __init__(self, status_code, code="invalid_request", message="Invalid provider field"):
+        super().__init__(message, request=httpx.Request("POST", "https://api.groq.com"), body={"error": {"code": code, "message": message}})
         self.status_code = status_code
+
+
+def test_groq_failure_logs_safe_provider_metadata(caplog, monkeypatch):
+    secret = "gsk-abcdefghijk123456"
+    user_text = "private-user-content-do-not-log"
+    _provider_harness(monkeypatch, [_StatusError(400, "invalid_parameter", f"Invalid messages field; Bearer {secret}; echoed {user_text}")])
+    caplog.set_level(logging.WARNING, logger=agent.__name__)
+
+    with pytest.raises(agent.AgentProviderError):
+        async def run():
+            return await agent.send_message_with_tools(user_text, "jwt-do-not-log", request_id="req-test-42")
+        anyio.run(run)
+
+    record = next(item for item in caplog.records if item.getMessage().startswith("AI provider request failed"))
+    assert (record.provider, record.http_status, record.error_code, record.phase, record.request_id) == (
+        "groq", 400, "invalid_parameter", "initial_completion", "req-test-42"
+    )
+    assert "Invalid messages field" in record.error_message
+    assert "[REDACTED]" in record.error_message
+    assert secret not in caplog.text
+    assert "jwt-do-not-log" not in caplog.text
+    assert user_text not in caplog.text
+    assert '"provider":"groq"' in caplog.text
+    assert '"http_status":400' in caplog.text
+    assert '"phase":"initial_completion"' in caplog.text
+
+
+def test_groq_400_with_mcp_cleanup_failure_keeps_provider_classification(caplog, monkeypatch):
+    cleanup_secret = "cleanup-jwt-secret"
+    _provider_harness(
+        monkeypatch,
+        [_StatusError(400, "invalid_parameter", "Invalid messages field")],
+        cleanup_error=ExceptionGroup(
+            "MCP context cleanup",
+            [RuntimeError(f"MCP cleanup failed for Bearer {cleanup_secret}")],
+        ),
+    )
+    caplog.set_level(logging.WARNING, logger=agent.__name__)
+
+    async def run():
+        return await agent.send_message_with_tools("private prompt", "request-jwt", request_id="req-cleanup-400")
+
+    with pytest.raises(agent.AgentProviderError):
+        anyio.run(run)
+
+    provider_record = next(item for item in caplog.records if item.getMessage().startswith("AI provider request failed"))
+    cleanup_record = next(item for item in caplog.records if item.getMessage().startswith("MCP request failed"))
+    assert provider_record.provider == "groq"
+    assert provider_record.http_status == 400
+    assert provider_record.error_code == "invalid_parameter"
+    assert provider_record.phase == "initial_completion"
+    assert provider_record.request_id == "req-cleanup-400"
+    assert cleanup_record.failure_type == "cleanup_during_provider_failure"
+    assert cleanup_record.error_type == "ExceptionGroup"
+    assert "MCP cleanup failed" in cleanup_record.error_message
+    assert cleanup_secret not in caplog.text
+    assert "request-jwt" not in caplog.text
+    assert "private prompt" not in caplog.text
+
+
+def test_groq_400_with_successful_mcp_cleanup_is_provider_error(monkeypatch):
+    _provider_harness(monkeypatch, [_StatusError(400, "invalid_parameter", "Invalid messages field")])
+
+    with pytest.raises(agent.AgentProviderError):
+        anyio.run(agent.send_message_with_tools, "hello", "jwt")
+
+
+def test_mcp_failure_logs_as_mcp_without_request_content(caplog, monkeypatch):
+    _provider_harness(
+        monkeypatch,
+        [FakeAssistantMessage(tool_calls=[_tool_call("call-1", "view_cart", '{"private":"do-not-log"}')]), FakeAssistantMessage(content="Cart unavailable")],
+        tool_error=RuntimeError("transport detail containing jwt-secret"),
+    )
+    caplog.set_level(logging.WARNING, logger=agent.__name__)
+
+    async def run():
+        return await agent.send_message_with_tools("private-user-content", "jwt-secret", request_id="req-mcp-1")
+    reply = anyio.run(run)
+
+    assert reply == "Cart unavailable"
+    record = next(item for item in caplog.records if item.getMessage().startswith("MCP request failed"))
+    assert (record.failure_type, record.request_id, record.tool_name, record.error_type) == (
+        "tool_call", "req-mcp-1", "view_cart", "RuntimeError"
+    )
+    assert "jwt-secret" not in caplog.text
+    assert "private-user-content" not in caplog.text
+    assert "do-not-log" not in caplog.text
 
 
 def test_groq_success_does_not_call_gemini(monkeypatch):
@@ -605,7 +845,9 @@ def test_fallback_receives_completed_tool_result_without_repeating_action(monkey
     result = anyio.run(run_with_activity)
     assert result == "Gemini used the cart result"
     assert invoked == [("view_cart", {})]
-    assert received["messages"][-1] == {"role": "tool", "tool_call_id": "done-once", "content": '{"items": [], "total": 0}'}
+    assert received["messages"][-1]["role"] == "tool"
+    assert received["messages"][-1]["tool_call_id"] == "done-once"
+    assert json.loads(received["messages"][-1]["content"]) == {"items": [], "total": 0}
     assert [entry["role"] for entry in activity] == ["assistant", "tool"]
 
 

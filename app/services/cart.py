@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.cart_schemas import CartItemResponse, CartResponse
-from app.db.models import Cart, CartItem, Dish, User
+from app.db.models import Cart, CartItem, Dish, OrderConfirmation, User
 
 
 def validate_dish_for_user(user: User, dish: Dish) -> None:
@@ -42,6 +42,20 @@ def validate_dish_for_user(user: User, dish: Dish) -> None:
 def lock_user_row(session: Session, user_id: UUID) -> None:
     """Serialize cart writes per user, including creation of the first cart."""
     session.scalar(select(User.id).where(User.id == user_id).with_for_update())
+
+
+def invalidate_order_approvals(session: Session, user_id: UUID) -> None:
+    """Clear conversational approval whenever the authenticated user's cart changes."""
+    confirmations = session.scalars(
+        select(OrderConfirmation)
+        .where(
+            OrderConfirmation.user_id == user_id,
+            OrderConfirmation.consumed_at.is_(None),
+        )
+        .with_for_update()
+    ).all()
+    for confirmation in confirmations:
+        confirmation.conversational_approved_at = None
 
 
 def find_active_cart(session: Session, user_id: UUID) -> Cart | None:
@@ -132,6 +146,7 @@ def add_dish_to_cart(session: Session, user_id: UUID, dish_id: str, quantity: in
         else:
             cart_item.quantity += quantity
             cart_item.unit_price = dish.price
+        invalidate_order_approvals(session, user_id)
         session.commit()
     except Exception:
         session.rollback()
@@ -161,6 +176,7 @@ def update_cart_dish_quantity(session: Session, user_id: UUID, dish_id: str, qua
         validate_dish_for_user(user, dish)
         cart_item.quantity = quantity
         cart_item.unit_price = dish.price
+        invalidate_order_approvals(session, user_id)
         session.commit()
     except Exception:
         session.rollback()
@@ -180,6 +196,7 @@ def remove_dish_from_cart(session: Session, user_id: UUID, dish_id: str) -> Cart
         if row is None:
             raise HTTPException(status_code=404, detail="Cart item not found")
         session.delete(row)
+        invalidate_order_approvals(session, user_id)
         session.commit()
     except Exception:
         session.rollback()

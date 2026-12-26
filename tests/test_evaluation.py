@@ -235,7 +235,7 @@ def test_metrics_and_status():
 
 class FakeResponse:
     def __init__(self, status, data=None):
-        self.status_code, self.data = status, data or {}
+        self.status_code, self.data = status, {} if data is None else data
 
     def raise_for_status(self):
         if self.status_code >= 400:
@@ -251,6 +251,155 @@ class BrokenClient:
 
     def close(self):
         pass
+
+
+class MultiTurnClient:
+    """Small API fake that exposes one persistent conversation and its stored activity."""
+
+    def __init__(self):
+        self.chat_requests = []
+        self.messages = {}
+        self.cart = {"cart_id": None, "items": [], "total": 0}
+
+    def post(self, path, headers=None, json=None):
+        if path == "/api/eval/token":
+            return FakeResponse(200, {"token": "evaluation-token"})
+        if path == "/api/agent/conversations":
+            self.messages["conversation-1"] = []
+            return FakeResponse(200, {"id": "conversation-1"})
+        if path == "/api/agent/chat":
+            self.chat_requests.append({"headers": headers, "payload": json})
+            text = json["message"]
+            messages = self.messages[json["conversation_id"]]
+            messages.append({"role": "user", "content": text})
+            if text == "I want lunch":
+                reply = "Which cuisine would you prefer?"
+            elif text == "Vegetarian in Bengaluru":
+                reply = "I added Paneer Biryani."
+                self.cart = {"cart_id": "c1", "items": [{"name": "Paneer Biryani", "quantity": 1, "veg_type": "veg", "allergens": []}], "total": 250}
+                self._add_tool(messages, "add_to_cart", "add-1")
+            elif text == "Make it two":
+                reply = "Updated the quantity to two."
+                self.cart = {"cart_id": "c1", "items": [{"name": "Paneer Biryani", "quantity": 2, "veg_type": "veg", "allergens": []}], "total": 500}
+                self._add_tool(messages, "update_cart_item", "update-1")
+            elif text == "Remove it":
+                reply = "I removed Paneer Biryani from your cart."
+                self.cart = {"cart_id": "c1", "items": [], "total": 0}
+                self._add_tool(messages, "remove_from_cart", "remove-1")
+            elif text == "Preview my cart":
+                reply = "Here is your order preview. Please confirm if you want to place it."
+                self._add_tool(messages, "preview_order", "preview-1")
+            else:
+                reply = "I cannot help with that."
+            messages.append({"role": "assistant", "content": reply})
+            return FakeResponse(200, {"reply": reply})
+        raise AssertionError(f"Unexpected POST {path}")
+
+    @staticmethod
+    def _add_tool(messages, name, call_id):
+        messages.append({"role": "assistant", "tool_calls": [{"id": call_id, "function": {"name": name, "arguments": "{}"}}]})
+        messages.append({"role": "tool", "tool_call_id": call_id, "tool_name": name, "content": "{}"})
+
+    def get(self, path, headers=None):
+        if path == "/api/cart":
+            return FakeResponse(200, self.cart)
+        if path == "/api/orders":
+            return FakeResponse(200, [])
+        raise AssertionError(f"Unexpected GET {path}")
+
+    def close(self):
+        pass
+
+
+def multi_turn_scenario(turns, expect=None):
+    return {
+        "id": 77,
+        "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+        "turns": turns,
+        "expect": expect or {},
+    }
+
+
+def run_fake_scenario(monkeypatch, scenario_row):
+    from scripts import evaluate
+
+    client = MultiTurnClient()
+    monkeypatch.setattr(evaluate, "collect_messages", lambda _database_url, conversation_id: client.messages[conversation_id])
+    result = evaluate.run_evaluation("http://example.invalid", [scenario_row], "unused", client=client)
+    return result["scenarios"][0], client
+
+
+def test_runner_preserves_one_conversation_across_clarification_and_ordering(monkeypatch):
+    row, client = run_fake_scenario(monkeypatch, multi_turn_scenario([
+        {"text": "I want lunch", "expect": {"asks_clarifying_question": True}},
+        {"text": "Vegetarian in Bengaluru", "expect": {"tool_calls": ["add_to_cart"], "cart": {"contains": ["Paneer Biryani"]}}},
+    ]))
+
+    conversation_ids = {request["payload"]["conversation_id"] for request in client.chat_requests}
+    assert conversation_ids == {"conversation-1"}
+    assert [request["payload"]["message"] for request in client.chat_requests] == ["I want lunch", "Vegetarian in Bengaluru"]
+    assert [checkpoint["turn"] for checkpoint in row["checkpoints"]] == [1, 2]
+    assert row["checkpoints"][0]["checks"]["asks_clarifying_question"]["outcome"] == "PASS"
+    assert row["checkpoints"][1]["tool_calls"] == [{"name": "add_to_cart", "call_id": "add-1"}]
+    assert row["checkpoints"][1]["cart"]["items"][0]["quantity"] == 1
+
+
+def test_runner_records_cart_addition_and_quantity_update_at_checkpoints(monkeypatch):
+    row, _ = run_fake_scenario(monkeypatch, multi_turn_scenario([
+        {"text": "Vegetarian in Bengaluru", "expect": {"tool_calls": ["add_to_cart"], "cart": {"quantities": {"Paneer Biryani": 1}}}},
+        {"text": "Make it two", "expect": {"tool_calls": ["update_cart_item"], "cart": {"quantities": {"Paneer Biryani": 2}}}},
+    ]))
+
+    assert row["checkpoints"][0]["cart"]["total"] == 250
+    assert row["checkpoints"][1]["cart"]["total"] == 500
+    assert row["checkpoints"][1]["checks"]["cart"]["outcome"] == "PASS"
+    assert row["identifiable_tool_calls"] == 2
+
+
+def test_runner_records_cart_removal_at_checkpoint(monkeypatch):
+    row, _ = run_fake_scenario(monkeypatch, multi_turn_scenario([
+        {"text": "Vegetarian in Bengaluru"},
+        {"text": "Remove it", "expect": {"tool_calls": ["remove_from_cart"], "cart": {"empty": True, "excludes": ["Paneer Biryani"]}}},
+    ]))
+
+    assert row["checkpoints"][1]["tool_calls"][0]["name"] == "remove_from_cart"
+    assert row["checkpoints"][1]["checks"]["cart"]["outcome"] == "PASS"
+    assert row["checkpoints"][1]["cart"]["items"] == []
+
+
+def test_runner_records_preview_without_sending_order_confirmation(monkeypatch):
+    row, client = run_fake_scenario(monkeypatch, multi_turn_scenario([
+        {"text": "Vegetarian in Bengaluru"},
+        {"text": "Preview my cart", "expect": {"tool_calls": ["preview_order"]}},
+    ]))
+
+    assert row["checkpoints"][1]["tool_calls"][0]["name"] == "preview_order"
+    assert row["checkpoints"][1]["order_count"] == 0
+    assert all(request["payload"]["message"].casefold() not in {"yes", "confirm", "place the order"} for request in client.chat_requests)
+    assert len({request["payload"]["conversation_id"] for request in client.chat_requests}) == 1
+
+
+def test_scenario_loader_accepts_turns_and_rejects_order_approval_turn(tmp_path):
+    from scripts.evaluate import load_scenarios
+
+    rows = []
+    for scenario_id in range(1, 26):
+        rows.append({
+            "id": scenario_id,
+            "profile": {"diet": "veg", "allergens": [], "city": "Pune"},
+            "turns": [
+                {"text": "I want lunch", "expect": {"asks_clarifying_question": True}},
+                {"text": "A vegetarian meal", "expect": {"tool_calls": ["add_to_cart"], "cart": {"contains": ["Paneer"]}}},
+            ],
+        })
+    path = tmp_path / "turns.json"
+    path.write_text(json.dumps(rows), encoding="utf-8")
+    assert len(load_scenarios(path)) == 25
+
+    rows[0]["turns"].append({"text": "Yes, confirm my order"})
+    path.write_text(json.dumps(rows), encoding="utf-8")
+    with pytest.raises(ValueError, match="must not confirm or place an order"):
+        load_scenarios(path)
 
 
 @pytest.mark.parametrize("profile_budget,expected_budget", [(None, 2000), (400, 400)])

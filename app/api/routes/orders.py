@@ -195,11 +195,56 @@ def preview_order(
             preview_snapshot=_make_snapshot(cart, user, lines),
             expires_at=expires_at,
         )
+        # A new preview replaces every older unused preview and its approval.
+        previous = session.scalars(
+            select(OrderConfirmation)
+            .where(OrderConfirmation.user_id == user.id, OrderConfirmation.consumed_at.is_(None))
+            .with_for_update()
+        ).all()
+        for prior in previous:
+            prior.consumed_at = datetime.now(timezone.utc)
+            prior.conversational_approved_at = None
         session.add(confirmation)
         session.flush()
         response = _preview_response(confirmation, eta)
         session.commit()
         return response
+    except Exception:
+        session.rollback()
+        raise
+
+
+def record_conversational_order_approval(
+    session: Session, user: User, confirmation_id: uuid.UUID
+) -> bool:
+    """Trusted in-process approval operation used only by the deterministic agent gate."""
+    try:
+        _lock_user(session, user.id)
+        confirmation = session.scalar(
+            select(OrderConfirmation)
+            .where(
+                OrderConfirmation.confirmation_id == confirmation_id,
+                OrderConfirmation.user_id == user.id,
+            )
+            .with_for_update()
+        )
+        if confirmation is None or confirmation.consumed_at is not None:
+            return False
+        if _as_utc(confirmation.expires_at) <= datetime.now(timezone.utc):
+            confirmation.conversational_approved_at = None
+            session.commit()
+            return False
+        cart = _active_cart(session, user.id, confirmation.cart_id)
+        lines = _cart_lines(session, cart.id) if cart is not None else []
+        if not lines or _make_snapshot(cart, user, lines) != confirmation.preview_snapshot:
+            confirmation.conversational_approved_at = None
+            session.commit()
+            return False
+        for _, dish in lines:
+            validate_dish_for_user(user, dish)
+        confirmation.conversational_approved_at = datetime.now(timezone.utc)
+        session.commit()
+        return True
     except Exception:
         session.rollback()
         raise
@@ -262,6 +307,8 @@ def place_order(
         if confirmation.consumed_at is not None:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Confirmation was already used")
         if _as_utc(confirmation.expires_at) <= datetime.now(timezone.utc):
+            confirmation.conversational_approved_at = None
+            session.commit()
             raise HTTPException(status_code=status.HTTP_410_GONE, detail="Confirmation has expired")
 
         expected_hash = _confirmation_hash(confirmation.confirmation_id)
@@ -280,10 +327,17 @@ def place_order(
         if current_snapshot != confirmation.preview_snapshot:
             # Invalidate a stale preview so the client must explicitly preview again.
             confirmation.consumed_at = datetime.now(timezone.utc)
+            confirmation.conversational_approved_at = None
             session.commit()
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Cart changed after preview; request a new preview",
+            )
+
+        if confirmation.conversational_approved_at is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Explicit confirmation is required after reviewing this order preview",
             )
 
         for _, dish in lines:

@@ -63,6 +63,90 @@ function safeMarkdownUrl(url: string): string {
   return /^(https?:|mailto:|\/|#)/i.test(url) ? url : ''
 }
 
+const TOOL_ACTIVITY: Record<string, { label: string; icon: string }> = {
+  search_restaurants: { label: 'Searching restaurants', icon: '⌕' },
+  get_menu: { label: 'Fetching restaurant menu', icon: '▤' },
+  add_to_cart: { label: 'Adding item to cart', icon: '+' },
+  update_cart_item: { label: 'Updating cart quantity', icon: '↻' },
+  remove_from_cart: { label: 'Removing item from cart', icon: '−' },
+  view_cart: { label: 'Viewing cart', icon: '▣' },
+  preview_order: { label: 'Previewing order', icon: '◷' },
+  place_order: { label: 'Placing order', icon: '✓' },
+  track_order: { label: 'Tracking order', icon: '⌖' },
+  cancel_order: { label: 'Cancelling order', icon: '×' },
+}
+
+function parseToolResult(content: string): unknown {
+  try {
+    return JSON.parse(content)
+  } catch {
+    return null
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function toolResultSummary(value: unknown): string {
+  if (!isRecord(value)) return 'Activity details are available below.'
+  if (value.success === false) {
+    return typeof value.error === 'string' ? value.error : 'The tool reported that it could not complete this action.'
+  }
+
+  if (Array.isArray(value.restaurants)) {
+    const restaurants = value.restaurants.filter(isRecord).map((item) => item.name).filter((name): name is string => typeof name === 'string')
+    if (restaurants.length === 0) return 'No restaurants were returned.'
+    const shown = restaurants.slice(0, 3).join(', ')
+    return restaurants.length > 3 ? `${shown} and ${restaurants.length - 3} more` : shown
+  }
+
+  const restaurant = isRecord(value.restaurant) && typeof value.restaurant.name === 'string' ? value.restaurant.name : null
+  if (Array.isArray(value.dishes)) {
+    const dishes = value.dishes.filter(isRecord).map((item) => item.name).filter((name): name is string => typeof name === 'string')
+    if (restaurant && dishes.length === 0) return `Menu for ${restaurant}; no dishes were returned.`
+    if (dishes.length > 0) return `${restaurant ? `${restaurant}: ` : ''}${dishes.slice(0, 3).join(', ')}${dishes.length > 3 ? ` and ${dishes.length - 3} more` : ''}`
+  }
+
+  if (Array.isArray(value.items)) {
+    const items = value.items.filter(isRecord).map((item) => {
+      const name = typeof item.name === 'string' ? item.name : typeof item.dish_name === 'string' ? item.dish_name : null
+      return name ? `${typeof item.quantity === 'number' ? `${item.quantity} × ` : ''}${name}` : null
+    }).filter((item): item is string => item !== null)
+    const total = typeof value.total === 'number' ? value.total : typeof value.total_amount === 'number' ? value.total_amount : null
+    const preview = items.length ? items.slice(0, 3).join(', ') + (items.length > 3 ? ` and ${items.length - 3} more` : '') : null
+    const amount = total !== null ? `Total ₹${total.toFixed(2)}` : null
+    if (preview || amount) return [preview, amount].filter(Boolean).join(' · ')
+  }
+
+  if (typeof value.status === 'string') return `Order status: ${value.status}`
+  if (typeof value.total === 'number') return `Total ₹${value.total.toFixed(2)}`
+  return 'Activity details are available below.'
+}
+
+function ToolActivity({ message }: { message: ConversationMessage }) {
+  const tool = message.tool_name ? TOOL_ACTIVITY[message.tool_name] : undefined
+  const result = parseToolResult(message.content)
+  const failed = message.tool_result_metadata?.is_error === true || (isRecord(result) && result.success === false)
+  const label = tool?.label ?? 'Tool activity'
+  const completed = message.tool_result_metadata?.is_error === false || (isRecord(result) && result.success === true)
+  const status = failed ? 'Failed' : completed ? 'Completed' : 'Recorded'
+  return (
+    <details className="mx-auto max-w-2xl rounded-xl border border-white/10 bg-[#202A22]/70 px-3 py-2.5 text-xs">
+      <summary className="flex cursor-pointer list-none items-center gap-2.5">
+        <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#B9E769]/10 text-sm font-bold text-[#B9E769]">{tool?.icon ?? '⋯'}</span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-semibold text-[#F5F3E9]">{label}</span>
+          <span className="mt-0.5 block truncate text-[11px] text-[#89958A]">{toolResultSummary(result)}</span>
+        </span>
+        <span className={`shrink-0 text-[10px] font-semibold ${failed ? 'text-[#F2A65A]' : 'text-[#89958A]'}`}>{status}</span>
+        <span aria-hidden="true" className="text-[#89958A]">⌄</span>
+      </summary>
+      <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-white/5 bg-[#111713] p-2.5 font-mono text-[10px] leading-4 text-[#A6B0A5]">{message.content || 'No tool result content was recorded.'}</pre>
+    </details>
+  )
+}
+
 export default function Chat() {
   const { token, user } = useAuth()
   const [conversations, setConversations] = useState<ConversationSummary[]>([])
@@ -258,7 +342,7 @@ export default function Chat() {
           ) : null}
           {!conversationLoading && hasVisibleMessages ? <div className="mx-auto max-w-3xl space-y-7">
             {messages.map((message) => {
-              if (message.role === 'tool') return <div key={message.id} className="mx-auto max-w-2xl rounded-xl border border-white/10 bg-[#202A22]/60 px-4 py-3 text-xs leading-5 text-[#89958A]"><span className="mr-2 font-bold uppercase tracking-wide text-[#B9E769]">Tool result</span><span className="whitespace-pre-wrap break-words">{message.content || 'Tool activity recorded.'}</span></div>
+              if (message.role === 'tool') return <ToolActivity key={message.id} message={message} />
               if (message.role !== 'user' && message.role !== 'assistant') return null
               const isUser = message.role === 'user'
               return <div key={message.id} className={`flex items-end gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}>
