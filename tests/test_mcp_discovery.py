@@ -97,6 +97,9 @@ def test_discovery_tools_are_registered_with_typed_input_and_output_schemas(mcp_
     assert search_schema["limit"]["default"] == 50
     assert by_name["get_menu"].input_schema["properties"]["restaurant_id"]["pattern"] == r"^R\d{3}$"
     assert by_name["get_menu"].output_schema is not None
+    assert "when the user needs discovery" in by_name["search_restaurants"].description
+    assert "do not repeat a search" in by_name["search_restaurants"].description
+    assert "before choosing a dish" in by_name["get_menu"].description
 
 
 @pytest.mark.parametrize(

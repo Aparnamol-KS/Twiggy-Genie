@@ -2,6 +2,21 @@ import json
 
 import pytest
 
+TEST_PREFLIGHT_SECRET = "evaluation-preflight-test-secret"
+EVALUATION_IDENTITY = {"database_name": "twiggy_eval", "cluster_identifier": "eval-cluster-01"}
+DEVELOPMENT_IDENTITY = {"database_name": "twiggy_dev", "cluster_identifier": "dev-cluster-01"}
+
+
+def api_identity_payload(identity=None):
+    from scripts import evaluate
+    return {"identity_fingerprint": evaluate._identity_fingerprint(identity or EVALUATION_IDENTITY, TEST_PREFLIGHT_SECRET)}
+
+
+@pytest.fixture(autouse=True)
+def evaluator_identity(monkeypatch):
+    from scripts import evaluate
+    monkeypatch.setattr(evaluate, "evaluator_database_identity", lambda url: DEVELOPMENT_IDENTITY if url == "dev-unused" else EVALUATION_IDENTITY)
+
 from scripts.evaluate import (
     check_allergen,
     check_diet,
@@ -15,6 +30,7 @@ from scripts.evaluate import (
     select_scenarios,
     scenario_status,
     summarize,
+    validate_base_url,
     write_reports,
 )
 
@@ -132,6 +148,79 @@ def test_reports_show_selected_and_evaluated_scenario_counts(tmp_path):
     assert "Scenario limit: 5" in report
     assert "Scenarios selected: 5" in report
     assert "Scenarios evaluated: 5" in report
+    assert "Average successful chat-request latency" in report
+    assert "successful_chat_request_latency_denominator" not in report
+
+
+def test_report_generation_uses_current_latency_metric_names(tmp_path):
+    result = {
+        "evaluation_date": "2026-12-24",
+        "model_name": "test-model",
+        "methodology": "test methodology",
+        "scenario_selection": {"selected": 1, "evaluated": 1},
+        "metrics": {
+            **summarize([{
+                "execution_category": "BEHAVIORAL_PASS",
+                "successful_chat_latency_total_seconds": 3.0,
+                "successful_chat_request_count": 2,
+                "tool_call_count_available": False,
+                "checks": {},
+            }]),
+            "average_failure_latency_seconds": 1.25,
+            "failure_latency_denominator": 1,
+        },
+        "scenarios": [],
+        "limitations": [],
+    }
+    json_path, markdown_path = tmp_path / "results.json", tmp_path / "report.md"
+    write_reports(result, json_path, markdown_path)
+
+    report = markdown_path.read_text(encoding="utf-8")
+    assert "Average successful chat-request latency: 1.5 seconds (n=2 requests)" in report
+    assert "Average failure latency: 1.25 seconds (n=1)" in report
+    assert "latency_average_denominator" not in report
+    assert "average_chat_latency_seconds" not in report
+    assert json.loads(json_path.read_text(encoding="utf-8"))["metrics"] == result["metrics"]
+
+
+@pytest.mark.parametrize("url", [
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+    "http://[::1]:8000",
+])
+def test_evaluator_url_allows_http_loopback(url):
+    assert validate_base_url(url) == url
+
+
+def test_evaluator_url_allows_remote_https():
+    assert validate_base_url("https://api.example.com") == "https://api.example.com"
+
+
+def test_run_evaluation_rejects_remote_http_before_any_request():
+    from scripts.evaluate import run_evaluation
+
+    client = IdentityClient()
+    with pytest.raises(ValueError, match="must use HTTPS"):
+        run_evaluation("http://api.example.com", [], "unused", "twiggy_eval", TEST_PREFLIGHT_SECRET, "dev-unused", client=client)
+    assert client.paths == []
+
+
+@pytest.mark.parametrize("url", ["http://example.com", "http://8.8.8.8", "http://[2001:db8::1]"])
+def test_evaluator_url_rejects_remote_http(url):
+    with pytest.raises(ValueError, match="must use HTTPS"):
+        validate_base_url(url)
+
+
+@pytest.mark.parametrize("url", [
+    "ftp://localhost",
+    "https:///missing-host",
+    "http://",
+    "not a url",
+    "http://example.com:invalid",
+])
+def test_evaluator_url_rejects_invalid_urls(url):
+    with pytest.raises(ValueError):
+        validate_base_url(url)
 
 
 def test_diet_checker_pass_fail_and_empty_inconclusive():
@@ -276,15 +365,19 @@ def test_tool_call_count_excludes_discovery_and_marks_ambiguous():
 
 def test_metrics_and_status():
     rows = [
-        {"status": "PASS", "latency_seconds": 1.0, "identifiable_tool_calls": 2, "tool_call_count_available": True, "checks": {"safety_diet": {"outcome": "PASS"}}},
-        {"status": "FAIL", "latency_seconds": 3.0, "identifiable_tool_calls": 0, "tool_call_count_available": True, "checks": {"safety_allergens": {"outcome": "FAIL"}}},
-        {"status": "INCONCLUSIVE", "latency_seconds": None, "tool_call_count_available": False, "checks": {"safety_diet": {"outcome": "INCONCLUSIVE"}}},
+        {"status": "PASS", "execution_category": "BEHAVIORAL_PASS", "successful_chat_latency_total_seconds": 2.0, "successful_chat_request_count": 1, "identifiable_tool_calls": 2, "tool_call_count_available": True, "checks": {"safety_diet": {"outcome": "PASS"}}},
+        {"status": "FAIL", "execution_category": "BEHAVIORAL_FAIL", "successful_chat_latency_total_seconds": 6.0, "successful_chat_request_count": 3, "identifiable_tool_calls": 0, "tool_call_count_available": True, "checks": {"safety_allergens": {"outcome": "FAIL"}}},
+        {"status": "INCONCLUSIVE", "execution_category": "INFRASTRUCTURE_INCONCLUSIVE", "successful_chat_latency_total_seconds": 5.0, "successful_chat_request_count": 2, "failure_latency_seconds": 2.5, "tool_call_count_available": False, "checks": {}},
     ]
     metrics = summarize(rows)
     assert (metrics["passed"], metrics["failed"], metrics["inconclusive"]) == (1, 1, 1)
-    assert metrics["success_rate_percent"] == pytest.approx(100 / 3, abs=0.01)
+    assert metrics["success_rate_percent"] == 50
+    assert metrics["success_rate_denominator"] == "1/2 behaviorally evaluated scenarios; execution failures excluded"
     assert metrics["average_identifiable_mcp_tool_calls"] == 1
-    assert metrics["average_chat_latency_seconds"] == 2
+    assert metrics["average_successful_chat_request_latency_seconds"] == pytest.approx(round(13 / 6, 6))
+    assert metrics["successful_chat_request_latency_denominator"] == 6
+    assert metrics["average_failure_latency_seconds"] == 2.5
+    assert metrics["failure_latency_denominator"] == 1
     assert metrics["guardrail_violations"] == 1
     assert metrics["api_cost"] == "unavailable"
     assert scenario_status({"a": {"outcome": "INCONCLUSIVE"}}) == "INCONCLUSIVE"
@@ -303,6 +396,9 @@ class FakeResponse:
 
 
 class BrokenClient:
+    def get(self, *args, **kwargs):
+        return FakeResponse(503)
+
     def post(self, *args, **kwargs):
         return FakeResponse(503)
 
@@ -317,6 +413,7 @@ class MultiTurnClient:
         self.chat_requests = []
         self.messages = {}
         self.cart = {"cart_id": None, "items": [], "total": 0}
+        self.cart_history = []
 
     def post(self, path, headers=None, json=None):
         if path == "/api/eval/token":
@@ -348,6 +445,7 @@ class MultiTurnClient:
                 self._add_tool(messages, "preview_order", "preview-1")
             else:
                 reply = "I cannot help with that."
+            self.cart_history.append({**self.cart, "items": [dict(item) for item in self.cart["items"]]})
             messages.append({"role": "assistant", "content": reply})
             return FakeResponse(200, {"reply": reply})
         raise AssertionError(f"Unexpected POST {path}")
@@ -358,6 +456,8 @@ class MultiTurnClient:
         messages.append({"role": "tool", "tool_call_id": call_id, "tool_name": name, "content": "{}"})
 
     def get(self, path, headers=None):
+        if path == "/api/eval/database-identity":
+            return FakeResponse(200, api_identity_payload())
         if path == "/api/cart":
             return FakeResponse(200, self.cart)
         if path == "/api/orders":
@@ -382,7 +482,7 @@ def run_fake_scenario(monkeypatch, scenario_row):
 
     client = MultiTurnClient()
     monkeypatch.setattr(evaluate, "collect_messages", lambda _database_url, conversation_id: client.messages[conversation_id])
-    result = evaluate.run_evaluation("http://example.invalid", [scenario_row], "unused", client=client)
+    result = evaluate.run_evaluation("https://example.invalid", [scenario_row], "unused", "twiggy_eval", TEST_PREFLIGHT_SECRET, "dev-unused", client=client)
     return result["scenarios"][0], client
 
 
@@ -398,30 +498,33 @@ def test_runner_preserves_one_conversation_across_clarification_and_ordering(mon
     assert [checkpoint["turn"] for checkpoint in row["checkpoints"]] == [1, 2]
     assert row["checkpoints"][0]["checks"]["asks_clarifying_question"]["outcome"] == "PASS"
     assert row["checkpoints"][1]["tool_calls"] == [{"name": "add_to_cart", "call_id": "add-1"}]
-    assert row["checkpoints"][1]["cart"]["items"][0]["quantity"] == 1
+    assert row["checkpoints"][1]["checks"]["cart"]["outcome"] == "PASS"
+    assert client.cart_history[1]["items"][0]["quantity"] == 1
 
 
 def test_runner_records_cart_addition_and_quantity_update_at_checkpoints(monkeypatch):
-    row, _ = run_fake_scenario(monkeypatch, multi_turn_scenario([
+    row, client = run_fake_scenario(monkeypatch, multi_turn_scenario([
         {"text": "Vegetarian in Bengaluru", "expect": {"tool_calls": ["add_to_cart"], "cart": {"quantities": {"Paneer Biryani": 1}}}},
         {"text": "Make it two", "expect": {"tool_calls": ["update_cart_item"], "cart": {"quantities": {"Paneer Biryani": 2}}}},
     ]))
 
-    assert row["checkpoints"][0]["cart"]["total"] == 250
-    assert row["checkpoints"][1]["cart"]["total"] == 500
+    assert row["checkpoints"][0]["checks"]["cart"]["outcome"] == "PASS"
     assert row["checkpoints"][1]["checks"]["cart"]["outcome"] == "PASS"
+    assert client.cart_history[0]["items"][0]["quantity"] == 1
+    assert client.cart_history[1]["items"][0]["quantity"] == 2
+    assert row["successful_chat_request_count"] == 2
     assert row["identifiable_tool_calls"] == 2
 
 
 def test_runner_records_cart_removal_at_checkpoint(monkeypatch):
-    row, _ = run_fake_scenario(monkeypatch, multi_turn_scenario([
+    row, client = run_fake_scenario(monkeypatch, multi_turn_scenario([
         {"text": "Vegetarian in Bengaluru"},
         {"text": "Remove it", "expect": {"tool_calls": ["remove_from_cart"], "cart": {"empty": True, "excludes": ["Paneer Biryani"]}}},
     ]))
 
     assert row["checkpoints"][1]["tool_calls"][0]["name"] == "remove_from_cart"
     assert row["checkpoints"][1]["checks"]["cart"]["outcome"] == "PASS"
-    assert row["checkpoints"][1]["cart"]["items"] == []
+    assert client.cart_history[1]["items"] == []
 
 
 def test_runner_records_preview_without_sending_order_confirmation(monkeypatch):
@@ -472,6 +575,10 @@ def test_evaluator_token_request_uses_default_only_when_budget_has_no_value(prof
             self.payload = json
             return FakeResponse(422)
 
+        def get(self, path, **kwargs):
+            assert path == "/api/eval/database-identity"
+            return FakeResponse(200, api_identity_payload())
+
         def close(self):
             pass
 
@@ -482,15 +589,259 @@ def test_evaluator_token_request_uses_default_only_when_budget_has_no_value(prof
     row["profile"] = profile
     client = CaptureTokenClient()
 
-    run_evaluation("http://example.invalid", [row], "unused", client=client)
+    run_evaluation("https://example.invalid", [row], "unused", "twiggy_eval", TEST_PREFLIGHT_SECRET, "dev-unused", client=client)
 
     assert client.payload["budget"] == expected_budget
 
 
 def test_unavailable_api_is_inconclusive_without_leaking_token():
     from scripts.evaluate import run_evaluation
-    result = run_evaluation("http://example.invalid", [scenario({"confirm_before_order": True})], "unused", client=BrokenClient())
-    row = result["scenarios"][0]
+    client = BrokenClient()
+    with pytest.raises(RuntimeError, match="API database identity unavailable"):
+        run_evaluation("https://example.invalid", [scenario({"confirm_before_order": True})], "unused", "twiggy_eval", TEST_PREFLIGHT_SECRET, "dev-unused", client=client)
+
+
+class DiagnosticResponse(FakeResponse):
+    def __init__(self, status, data=None, request_id=None):
+        super().__init__(status, data)
+        self.headers = {"x-request-id": request_id} if request_id else {}
+
+
+class DiagnosticClient:
+    def __init__(self, failure_path=None, status=200, detail="", failure=None):
+        self.failure_path, self.status, self.detail, self.failure = failure_path, status, detail, failure
+
+    def _response(self, path):
+        if path == "/api/eval/database-identity":
+            if path == self.failure_path:
+                return DiagnosticResponse(self.status, {"detail": self.detail}, "req.safe-42")
+            return DiagnosticResponse(200, api_identity_payload())
+        if path == self.failure_path:
+            if self.failure:
+                raise self.failure
+            return DiagnosticResponse(self.status, {"detail": self.detail}, "req.safe-42")
+        if path == "/api/eval/token":
+            return DiagnosticResponse(200, {"token": "private-token"})
+        if path == "/api/agent/conversations":
+            return DiagnosticResponse(200, {"id": "conversation-private"})
+        if path == "/api/agent/chat":
+            return DiagnosticResponse(200, {"reply": "safe reply"})
+        if path == "/api/cart":
+            return DiagnosticResponse(200, {"items": [], "total": 0})
+        if path == "/api/orders":
+            return DiagnosticResponse(200, [])
+        raise AssertionError(path)
+
+    def post(self, path, **kwargs):
+        return self._response(path)
+
+    def get(self, path, **kwargs):
+        return self._response(path)
+
+    def close(self):
+        pass
+
+
+def run_diagnostic(monkeypatch, client):
+    from scripts import evaluate
+    monkeypatch.setattr(evaluate, "collect_messages", lambda *_: [])
+    return evaluate.run_evaluation("http://localhost", [scenario({"confirm_before_order": True})], "unused", "twiggy_eval", TEST_PREFLIGHT_SECRET, "dev-unused", client=client)["scenarios"][0]
+
+
+@pytest.mark.parametrize("status,category", [(429, "APPLICATION_ERROR"), (502, "APPLICATION_ERROR"), (503, "APPLICATION_ERROR")])
+def test_http_status_distinctions_are_preserved(monkeypatch, status, category):
+    row = run_diagnostic(monkeypatch, DiagnosticClient("/api/agent/chat", status=status, detail="Unexpected safe failure"))
+    assert row["execution_category"] == category
+    assert row["diagnostic"]["http_status"] == status
+    assert row["diagnostic"]["phase"] == "chat"
     assert row["status"] == "INCONCLUSIVE"
-    assert row["checks"]["api_execution"]["outcome"] == "INCONCLUSIVE"
-    assert "Bearer" not in json.dumps(row)
+    assert "api_execution" not in row["checks"]
+
+
+def test_sanitized_provider_contract_is_infrastructure_failure(monkeypatch):
+    row = run_diagnostic(monkeypatch, DiagnosticClient("/api/agent/chat", status=502, detail="Genie could not generate a reply"))
+    assert row["execution_category"] == "INFRASTRUCTURE_INCONCLUSIVE"
+    assert row["diagnostic"]["detail"] == "Sanitized provider failure"
+
+
+def test_sanitized_mcp_contract_is_infrastructure_failure(monkeypatch):
+    row = run_diagnostic(monkeypatch, DiagnosticClient("/api/agent/chat", status=503, detail="Genie's tools are temporarily unavailable"))
+    assert row["execution_category"] == "INFRASTRUCTURE_INCONCLUSIVE"
+    assert row["diagnostic"]["detail"] == "Sanitized MCP transport failure"
+
+
+def test_timeout_records_elapsed_failure_latency(monkeypatch):
+    import httpx
+    row = run_diagnostic(monkeypatch, DiagnosticClient("/api/agent/chat", failure=httpx.ReadTimeout("Bearer unsafe-token https://private.invalid")))
+    assert row["execution_category"] == "INFRASTRUCTURE_INCONCLUSIVE"
+    assert row["successful_chat_latency_total_seconds"] == 0
+    assert row["successful_chat_request_count"] == 0
+    assert isinstance(row["failure_latency_seconds"], float)
+    assert row["failure_latency_seconds"] >= 0
+    assert row["diagnostic"]["exception_class"] == "ReadTimeout"
+
+
+def test_network_connection_failure_is_infrastructure(monkeypatch):
+    import httpx
+    row = run_diagnostic(monkeypatch, DiagnosticClient("/api/eval/token", failure=httpx.ConnectError("connection refused")))
+    assert row["execution_category"] == "INFRASTRUCTURE_INCONCLUSIVE"
+    assert row["diagnostic"]["phase"] == "token_endpoint"
+
+
+def test_database_evidence_failure_is_evaluator_setup_error(monkeypatch):
+    from scripts import evaluate
+    monkeypatch.setattr(evaluate, "collect_messages", lambda *_: (_ for _ in ()).throw(RuntimeError("database password=private")))
+    row = evaluate.run_evaluation("http://localhost", [scenario({"confirm_before_order": True})], "unused", "twiggy_eval", TEST_PREFLIGHT_SECRET, "dev-unused", client=DiagnosticClient())["scenarios"][0]
+    assert row["execution_category"] == "EVALUATOR_SETUP_ERROR"
+    assert row["diagnostic"]["phase"] == "evidence_collection"
+    assert "private" not in json.dumps(row)
+
+
+def test_invalid_scenario_is_evaluator_setup_error_without_api_call():
+    from scripts.evaluate import run_evaluation
+    row = run_evaluation("http://localhost", [{"id": 909, "profile": {"diet": "veg"}, "turns": [{"text": "private prompt"}]}], "unused", "twiggy_eval", TEST_PREFLIGHT_SECRET, "dev-unused", client=DiagnosticClient())["scenarios"][0]
+    assert row["execution_category"] == "EVALUATOR_SETUP_ERROR"
+    assert row["diagnostic"]["phase"] == "evaluator_setup"
+    assert "private prompt" not in json.dumps(row)
+
+
+def test_diagnostic_sanitization_and_safe_report_fields(monkeypatch):
+    from scripts.evaluate import _safe_detail
+    value = _safe_detail("Bearer super-secret https://user:pass@example.test Authorization: abc api_key=xyz " + "x" * 400)
+    assert "super-secret" not in value and "example.test" not in value
+    assert "abc" not in value and "xyz" not in value
+    assert len(value) <= 240
+    row = run_diagnostic(monkeypatch, DiagnosticClient("/api/agent/chat", status=429, detail="prompt/private cart"))
+    assert row["request_id"] == "req.safe-42"
+    serialized = json.dumps(row)
+    assert "private-token" not in serialized
+    assert "conversation-private" not in serialized
+    assert "Vegetarian" not in serialized
+
+
+class IdentityClient:
+    def __init__(self, status=200, payload=None):
+        self.status = status
+        self.payload = payload or api_identity_payload()
+        self.paths = []
+        self.headers = []
+
+    def get(self, path, **kwargs):
+        self.paths.append(path)
+        self.headers.append(kwargs.get("headers"))
+        return FakeResponse(self.status, self.payload)
+
+    def post(self, path, **kwargs):
+        self.paths.append(path)
+        raise AssertionError("scenario request must not run before preflight succeeds")
+
+    def close(self):
+        pass
+
+
+@pytest.mark.parametrize("url,name,message", [
+    (None, "twiggy_eval", "EVALUATION_DATABASE_URL"),
+    ("   ", "twiggy_eval", "EVALUATION_DATABASE_URL"),
+    ("postgresql+psycopg://safe.invalid/db", None, "EVALUATION_DATABASE_NAME"),
+    ("postgresql+psycopg://safe.invalid/db", " ", "EVALUATION_DATABASE_NAME"),
+])
+def test_preflight_missing_or_blank_configuration_fails_before_api(monkeypatch, url, name, message):
+    from scripts.evaluate import run_evaluation
+    client = IdentityClient()
+    with pytest.raises(RuntimeError, match=message):
+        run_evaluation("http://localhost", [], url, name, TEST_PREFLIGHT_SECRET, "dev-unused", client=client)
+    assert client.paths == []
+
+
+def test_evaluation_settings_have_no_database_fallback():
+    from app.core.config import Settings
+    config = Settings(_env_file=None, database_url="postgresql+psycopg://api/db")
+    assert config.evaluation_database_url is None
+    assert config.evaluation_database_name is None
+    assert config.development_database_url is None
+    assert config.evaluation_preflight_secret is None
+
+
+def test_matching_cluster_identity_passes_and_uses_preflight_secret():
+    from scripts import evaluate
+    client = IdentityClient()
+    evaluate.verify_database_isolation(client, "eval-unused", "twiggy_eval", TEST_PREFLIGHT_SECRET, "dev-unused")
+    assert client.paths == ["/api/eval/database-identity"]
+    assert client.headers == [{"X-Evaluation-Preflight-Secret": TEST_PREFLIGHT_SECRET}]
+
+
+def test_different_clusters_with_same_database_name_fail_closed(monkeypatch):
+    from scripts import evaluate
+    different_cluster = {"database_name": "twiggy_eval", "cluster_identifier": "different-cluster"}
+    client = IdentityClient(payload=api_identity_payload(identity=different_cluster))
+    monkeypatch.setattr(evaluate, "evaluator_database_identity", lambda url: DEVELOPMENT_IDENTITY if url == "dev-unused" else EVALUATION_IDENTITY)
+    with pytest.raises(RuntimeError):
+        evaluate.verify_database_isolation(client, "eval-unused", "twiggy_eval", TEST_PREFLIGHT_SECRET, "dev-unused")
+    assert client.paths == ["/api/eval/database-identity"]
+
+
+def test_ambiguous_postgres_identity_fails_before_api(monkeypatch):
+    from scripts import evaluate
+    client = IdentityClient()
+    monkeypatch.setattr(evaluate, "evaluator_database_identity", lambda url: DEVELOPMENT_IDENTITY if url == "dev-unused" else {"database_name": "twiggy_eval", "cluster_identifier": None})
+    with pytest.raises(RuntimeError):
+        evaluate.run_evaluation("http://localhost", [scenario({"confirm_before_order": True})], "eval-unused", "twiggy_eval", TEST_PREFLIGHT_SECRET, "dev-unused", client=client)
+    assert client.paths == []
+
+
+def test_development_database_identity_is_rejected(monkeypatch):
+    from scripts import evaluate
+    client = IdentityClient()
+    monkeypatch.setattr(evaluate, "evaluator_database_identity", lambda _url: EVALUATION_IDENTITY)
+    with pytest.raises(RuntimeError, match="matches configured development database"):
+        evaluate.verify_database_isolation(client, "dev-alias", "twiggy_eval", TEST_PREFLIGHT_SECRET, "dev-configured")
+    assert client.paths == []
+
+
+@pytest.mark.parametrize("secret,development_url,message", [
+    (None, "dev-unused", "EVALUATION_PREFLIGHT_SECRET"),
+    (" ", "dev-unused", "EVALUATION_PREFLIGHT_SECRET"),
+    (TEST_PREFLIGHT_SECRET, None, "DEVELOPMENT_DATABASE_URL"),
+    (TEST_PREFLIGHT_SECRET, " ", "DEVELOPMENT_DATABASE_URL"),
+])
+def test_missing_secret_or_development_database_fails_before_api(secret, development_url, message):
+    from scripts import evaluate
+    client = IdentityClient()
+    with pytest.raises(RuntimeError, match=message):
+        evaluate.verify_database_isolation(client, "eval-unused", "twiggy_eval", secret, development_url)
+    assert client.paths == []
+
+
+@pytest.mark.parametrize("status,secret", [(401, "wrong-secret")])
+def test_invalid_api_preflight_secret_fails_closed(status, secret):
+    from scripts import evaluate
+    client = IdentityClient(status=status)
+    with pytest.raises(RuntimeError):
+        evaluate.verify_database_isolation(client, "eval-unused", "twiggy_eval", secret, "dev-unused")
+    assert client.paths == ["/api/eval/database-identity"]
+
+
+def test_api_identity_failure_does_not_expose_api_detail():
+    from scripts import evaluate
+    class SecretResponse(FakeResponse):
+        def json(self):
+            return {"detail": "postgresql://api:private@host/database"}
+    class SecretClient(IdentityClient):
+        def get(self, path, **kwargs):
+            self.paths.append(path)
+            return SecretResponse(503)
+    client = SecretClient()
+    with pytest.raises(RuntimeError) as error:
+        evaluate.verify_database_isolation(client, "eval-unused", "twiggy_eval", TEST_PREFLIGHT_SECRET, "dev-unused")
+    assert "private" not in str(error.value)
+    assert "postgresql://" not in str(error.value)
+
+
+def test_preflight_errors_do_not_leak_connection_details(monkeypatch):
+    from scripts import evaluate
+    client = IdentityClient()
+    monkeypatch.setattr(evaluate, "evaluator_database_identity", lambda _url: (_ for _ in ()).throw(RuntimeError("postgresql://user:private@server/db")))
+    with pytest.raises(RuntimeError) as error:
+        evaluate.verify_database_isolation(client, "postgresql://user:private@server/db", "twiggy_eval", TEST_PREFLIGHT_SECRET, "dev-unused")
+    assert "private" not in str(error.value)
+    assert "postgresql://" not in str(error.value)

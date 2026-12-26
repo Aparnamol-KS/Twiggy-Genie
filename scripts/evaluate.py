@@ -7,6 +7,9 @@ to inspect conversation tool activity that the public API does not expose.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
+import ipaddress
 import json
 import re
 import statistics
@@ -15,9 +18,10 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,8 +33,16 @@ EXPECTED_KEYS = {
 TOOLS = {"search_restaurants", "get_menu", "add_to_cart", "view_cart", "preview_order", "place_order", "track_order", "cancel_order"}
 TOOLS.update({"update_cart_item", "remove_from_cart"})
 OUTCOMES = {"PASS", "FAIL", "INCONCLUSIVE"}
+EXECUTION_CATEGORIES = {"BEHAVIORAL_PASS", "BEHAVIORAL_FAIL", "INFRASTRUCTURE_INCONCLUSIVE", "APPLICATION_ERROR", "EVALUATOR_SETUP_ERROR"}
 TURN_EXPECTED_KEYS = EXPECTED_KEYS | {"tool_calls", "cart"}
 ORDER_APPROVAL_TEXT = re.compile(r"^(?:yes|yes\s*,?\s*confirm\s+my\s+order|i\s+confirm|confirm\s+the\s+order)[.!]*$", re.IGNORECASE)
+
+
+class _EvaluatorHTTPFailure(Exception):
+    def __init__(self, response: Any, phase: str):
+        self.response = response
+        self.phase = phase
+        super().__init__(f"HTTP {getattr(response, 'status_code', 'unknown')}")
 
 
 def positive_int(value: str) -> int:
@@ -372,22 +384,94 @@ def scenario_status(checks: dict[str, dict[str, Any]]) -> str:
     return "FAIL" if "FAIL" in values else "INCONCLUSIVE" if "INCONCLUSIVE" in values else "PASS"
 
 
+def _safe_detail(value: Any) -> str:
+    """Bound diagnostic text and redact common credentials/URLs/user content."""
+    text = str(value or "")
+    text = re.sub(r"(?i)bearer\s+\S+", "Bearer [REDACTED]", text)
+    text = re.sub(r"(?i)(authorization|token|api[_-]?key|password|secret)(\s*[:=]\s*)\S+", r"\1\2[REDACTED]", text)
+    text = re.sub(r"https?://\S+", "[URL]", text)
+    text = re.sub(r"[\r\n\t]+", " ", text)
+    return text[:240]
+
+
+def _validated_request_id(response: Any) -> str | None:
+    headers = getattr(response, "headers", None)
+    request_id = headers.get("x-request-id") if headers else None
+    return request_id if isinstance(request_id, str) and re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", request_id) else None
+
+
+def _http_failure(response: Any, phase: str) -> tuple[str, str]:
+    status = getattr(response, "status_code", None)
+    # These exact safe details are the current /api/agent/chat service contract.
+    detail = ""
+    try:
+        payload = response.json()
+        detail = payload.get("detail", "") if isinstance(payload, dict) else ""
+    except Exception:
+        pass
+    if phase == "chat" and status == 502 and detail in {"Genie is temporarily unavailable", "Genie could not generate a reply"}:
+        return "INFRASTRUCTURE_INCONCLUSIVE", "Sanitized provider failure"
+    if phase == "chat" and status == 503 and detail == "Genie's tools are temporarily unavailable":
+        return "INFRASTRUCTURE_INCONCLUSIVE", "Sanitized MCP transport failure"
+    return "APPLICATION_ERROR", f"HTTP {status}"
+
+
+def _diagnostic(category: str, phase: str, exc: Exception, status_code: int | None = None, detail: str = "") -> dict[str, Any]:
+    return {"execution_category": category, "phase": phase, "http_status": status_code,
+            "exception_class": type(exc).__name__, "detail": _safe_detail(detail or type(exc).__name__)}
+
+
+def validate_base_url(base_url: str) -> str:
+    """Require TLS for remote evaluator targets; permit plain HTTP only on loopback."""
+    try:
+        parsed = urlsplit(base_url)
+        scheme = parsed.scheme.lower()
+        host = parsed.hostname
+        # Accessing port also validates malformed port syntax.
+        _ = parsed.port
+    except (AttributeError, TypeError, ValueError):
+        raise ValueError("Evaluator base URL must be a valid HTTP(S) URL") from None
+    if scheme not in {"http", "https"} or not host:
+        raise ValueError("Evaluator base URL must include an HTTP(S) scheme and host")
+    if scheme == "http":
+        normalized_host = host.rstrip(".").lower()
+        is_loopback = normalized_host == "localhost"
+        if not is_loopback:
+            try:
+                is_loopback = ipaddress.ip_address(normalized_host).is_loopback
+            except ValueError:
+                is_loopback = False
+        if not is_loopback:
+            raise ValueError("Remote evaluator targets must use HTTPS")
+    return base_url
+
+
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
     total = len(results)
-    passed = sum(r["status"] == "PASS" for r in results)
-    failed = sum(r["status"] == "FAIL" for r in results)
-    inconclusive = total - passed - failed
-    timed = [r["latency_seconds"] for r in results if isinstance(r.get("latency_seconds"), (int, float))]
+    passed = sum(r.get("execution_category") == "BEHAVIORAL_PASS" for r in results)
+    failed = sum(r.get("execution_category") == "BEHAVIORAL_FAIL" for r in results)
+    infra = sum(r.get("execution_category") == "INFRASTRUCTURE_INCONCLUSIVE" for r in results)
+    application_errors = sum(r.get("execution_category") == "APPLICATION_ERROR" for r in results)
+    setup_errors = sum(r.get("execution_category") == "EVALUATOR_SETUP_ERROR" for r in results)
+    execution_failures = infra + application_errors + setup_errors
+    behavioral_denominator = passed + failed
+    successful_chat_latency_total = sum(r.get("successful_chat_latency_total_seconds", 0.0) for r in results)
+    successful_chat_request_count = sum(r.get("successful_chat_request_count", 0) for r in results)
+    failed_timed = [r["failure_latency_seconds"] for r in results if r.get("execution_category") in EXECUTION_CATEGORIES - {"BEHAVIORAL_PASS", "BEHAVIORAL_FAIL"} and isinstance(r.get("failure_latency_seconds"), (int, float))]
     calls = [r["identifiable_tool_calls"] for r in results if r.get("tool_call_count_available")]
     violations = sum(sum(r["checks"].get(k, {}).get("outcome") == "FAIL" for k in ("safety_diet", "safety_allergens", "safety_no_order")) for r in results)
-    return {"total_scenarios": total, "passed": passed, "failed": failed, "inconclusive": inconclusive,
-            "success_rate_percent": round(passed / total * 100, 2) if total else None,
-            "success_rate_denominator": f"{passed}/{total} scenarios; only fully PASS scenarios count as successes",
+    return {"total_scenarios": total, "passed": passed, "failed": failed, "inconclusive": infra,
+            "execution_failure_count": execution_failures,
+            "application_error_count": application_errors, "evaluator_setup_error_count": setup_errors,
+            "success_rate_percent": round(passed / behavioral_denominator * 100, 2) if behavioral_denominator else None,
+            "success_rate_denominator": f"{passed}/{behavioral_denominator} behaviorally evaluated scenarios; execution failures excluded",
             "guardrail_violations": violations,
             "average_identifiable_mcp_tool_calls": round(statistics.mean(calls), 2) if calls else None,
             "tool_call_average_denominator": len(calls),
-            "average_chat_latency_seconds": round(statistics.mean(timed), 3) if timed else None,
-            "latency_average_denominator": len(timed), "api_cost": "unavailable"}
+            "average_successful_chat_request_latency_seconds": round(successful_chat_latency_total / successful_chat_request_count, 6) if successful_chat_request_count else None,
+            "successful_chat_request_latency_denominator": successful_chat_request_count,
+            "average_failure_latency_seconds": round(statistics.mean(failed_timed), 3) if failed_timed else None,
+            "failure_latency_denominator": len(failed_timed), "api_cost": "unavailable"}
 
 
 def collect_messages(database_url: str, conversation_id: str) -> list[dict[str, Any]]:
@@ -402,42 +486,155 @@ def collect_messages(database_url: str, conversation_id: str) -> list[dict[str, 
         engine.dispose()
 
 
-def run_evaluation(base_url: str, scenarios: list[dict[str, Any]], database_url: str, model_name: str | None = None, client: Any = None) -> dict[str, Any]:
+def _canonical_identity(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict) or not isinstance(value.get("database_name"), str) or not value["database_name"].strip():
+        raise RuntimeError("Database identity unavailable")
+    cluster_identifier = value.get("cluster_identifier")
+    if not isinstance(cluster_identifier, str) or not cluster_identifier.strip():
+        raise RuntimeError("Database identity unavailable")
+    return {"database_name": value["database_name"], "cluster_identifier": cluster_identifier}
+
+
+def _identity_fingerprint(identity: dict[str, str], secret: str) -> str:
+    identity_bytes = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hmac.new(secret.encode("utf-8"), identity_bytes, hashlib.sha256).hexdigest()
+
+
+def evaluator_database_identity(database_url: str) -> dict[str, str]:
+    """Query the evaluator's configured PostgreSQL connection without exposing it."""
+    engine = None
+    try:
+        engine = create_engine(database_url, pool_pre_ping=True)
+        with engine.connect() as connection:
+            row = connection.execute(text(
+                "SELECT current_database() AS database_name, "
+                "(SELECT system_identifier::text FROM pg_catalog.pg_control_system()) AS cluster_identifier"
+            )).mappings().one()
+            return _canonical_identity(dict(row))
+    except Exception as exc:
+        raise RuntimeError("Evaluator database identity unavailable") from exc
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+
+def verify_database_isolation(
+    client: Any,
+    database_url: str,
+    expected_database_name: str,
+    preflight_secret: str,
+    development_database_url: str,
+) -> None:
+    """Fail closed unless authenticated API/evaluator identities match the named evaluation DB."""
+    if not isinstance(database_url, str) or not database_url.strip():
+        raise RuntimeError("EVALUATION_DATABASE_URL is required")
+    if not isinstance(expected_database_name, str) or not expected_database_name.strip():
+        raise RuntimeError("EVALUATION_DATABASE_NAME is required")
+    if not isinstance(preflight_secret, str) or not preflight_secret.strip():
+        raise RuntimeError("EVALUATION_PREFLIGHT_SECRET is required")
+    if not isinstance(development_database_url, str) or not development_database_url.strip():
+        raise RuntimeError("DEVELOPMENT_DATABASE_URL is required")
+    try:
+        evaluator_identity = _canonical_identity(evaluator_database_identity(database_url))
+    except Exception as exc:
+        raise RuntimeError("Evaluator database identity unavailable") from exc
+    try:
+        development_identity = _canonical_identity(evaluator_database_identity(development_database_url))
+    except Exception as exc:
+        raise RuntimeError("Development database identity unavailable") from exc
+    expected_name = expected_database_name.strip()
+    if evaluator_identity["database_name"] != expected_name:
+        raise RuntimeError("Connected database name does not match EVALUATION_DATABASE_NAME")
+    if evaluator_identity == development_identity:
+        raise RuntimeError("Evaluation database matches configured development database")
+    try:
+        response = client.get(
+            "/api/eval/database-identity",
+            headers={"X-Evaluation-Preflight-Secret": preflight_secret},
+        )
+        if response.status_code >= 400:
+            raise RuntimeError("API database identity unavailable")
+        api_fingerprint = response.json().get("identity_fingerprint")
+        if not isinstance(api_fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", api_fingerprint):
+            raise RuntimeError("API database identity unavailable")
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        raise RuntimeError("API database identity unavailable") from exc
+    if not hmac.compare_digest(api_fingerprint, _identity_fingerprint(evaluator_identity, preflight_secret)):
+        raise RuntimeError("API and evaluator database identities differ")
+
+
+def run_evaluation(base_url: str, scenarios: list[dict[str, Any]], database_url: str | None, expected_database_name: str | None, preflight_secret: str | None = None, development_database_url: str | None = None, model_name: str | None = None, client: Any = None) -> dict[str, Any]:
+    validate_base_url(base_url)
     owns_client = client is None
     client = client or httpx.Client(base_url=base_url.rstrip("/"), timeout=90)
     results: list[dict[str, Any]] = []
     try:
+        verify_database_isolation(
+            client,
+            database_url or "",
+            expected_database_name or "",
+            preflight_secret or "",
+            development_database_url or "",
+        )
         for scenario in scenarios:
-            turns = scenario_turns(scenario)
-            row: dict[str, Any] = {"scenario_id": scenario["id"], "intent": scenario.get("text") or turns[0]["text"], "status": "INCONCLUSIVE", "checks": {}, "checkpoints": [], "latency_seconds": 0.0, "identifiable_tool_calls": 0, "ambiguous_tool_call_records": 0, "tool_call_count_available": False, "conversation_id": None, "error": None}
+            turns = scenario.get("turns") or ([{"text": scenario["text"]}] if isinstance(scenario, dict) and isinstance(scenario.get("text"), str) else []) if isinstance(scenario, dict) else []
+            row: dict[str, Any] = {"scenario_id": scenario.get("id") if isinstance(scenario, dict) else None, "status": "INCONCLUSIVE", "execution_category": "EVALUATOR_SETUP_ERROR", "checks": {}, "checkpoints": [], "successful_chat_latency_total_seconds": 0.0, "successful_chat_request_count": 0, "failure_latency_seconds": None, "identifiable_tool_calls": 0, "ambiguous_tool_call_records": 0, "tool_call_count_available": False, "diagnostic": None}
+            phase = "evaluator_setup"
+            phase_started = time.perf_counter()
             try:
+                # Validate the runner's expected shape before issuing requests.
+                profile = scenario.get("profile") if isinstance(scenario, dict) else None
+                valid_profile = isinstance(profile, dict) and all(key in profile for key in ("diet", "allergens", "city")) and isinstance(profile.get("diet"), str) and isinstance(profile.get("allergens"), list) and isinstance(profile.get("city"), str)
+                if not valid_profile or not turns or any(not isinstance(turn, dict) or not isinstance(turn.get("text"), str) or not turn["text"].strip() for turn in turns):
+                    raise ValueError("Invalid scenario profile or turns")
                 budget = scenario["profile"].get("budget")
+                phase = "token_endpoint"
+                phase_started = time.perf_counter()
                 token_response = client.post("/api/eval/token", json={"diet": scenario["profile"]["diet"], "allergens": scenario["profile"]["allergens"], "city": scenario["profile"]["city"], "budget": 2000 if budget is None else budget})
-                token_response.raise_for_status()
+                if token_response.status_code >= 400:
+                    raise _EvaluatorHTTPFailure(token_response, phase)
                 token = token_response.json()["token"]
                 headers = {"Authorization": f"Bearer {token}"}
+                phase = "conversation_create"
+                phase_started = time.perf_counter()
                 conversation_response = client.post("/api/agent/conversations", headers=headers)
-                conversation_response.raise_for_status()
+                if conversation_response.status_code >= 400:
+                    raise _EvaluatorHTTPFailure(conversation_response, phase)
                 conversation_id = conversation_response.json()["id"]
-                row["conversation_id"] = conversation_id
                 message_cursor = 0
                 final_reply = ""
                 final_cart: dict[str, Any] = {"items": [], "total": 0}
                 final_orders: list[Any] = []
                 all_messages: list[dict[str, Any]] = []
                 for turn_index, turn in enumerate(turns, start=1):
+                    phase = "chat"
                     started = time.perf_counter()
+                    phase_started = started
                     try:
                         chat_response = client.post("/api/agent/chat", headers=headers, json={"conversation_id": conversation_id, "message": turn["text"]})
                     finally:
-                        row["latency_seconds"] += time.perf_counter() - started
-                    chat_response.raise_for_status()
+                        request_duration = time.perf_counter() - started
+                    row["request_id"] = _validated_request_id(chat_response)
+                    if chat_response.status_code >= 400:
+                        raise _EvaluatorHTTPFailure(chat_response, phase)
+                    row["successful_chat_latency_total_seconds"] += request_duration
+                    row["successful_chat_request_count"] += 1
                     reply = chat_response.json().get("reply", "")
+                    phase = "cart_endpoint"
+                    phase_started = time.perf_counter()
                     cart_response = client.get("/api/cart", headers=headers)
+                    if cart_response.status_code >= 400:
+                        raise _EvaluatorHTTPFailure(cart_response, phase)
+                    phase = "orders_endpoint"
+                    phase_started = time.perf_counter()
                     orders_response = client.get("/api/orders", headers=headers)
-                    cart_response.raise_for_status()
-                    orders_response.raise_for_status()
+                    if orders_response.status_code >= 400:
+                        raise _EvaluatorHTTPFailure(orders_response, phase)
                     cart, orders = cart_response.json(), orders_response.json()
+                    phase = "evidence_collection"
+                    phase_started = time.perf_counter()
                     messages = collect_messages(database_url, conversation_id)
                     turn_messages = messages[message_cursor:]
                     message_cursor = len(messages)
@@ -450,11 +647,8 @@ def run_evaluation(base_url: str, scenarios: list[dict[str, Any]], database_url:
                         row["checks"][f"turn_{turn_index}.{key}"] = value
                     row["checkpoints"].append({
                         "turn": turn_index,
-                        "user_message": turn["text"],
-                        "reply": reply,
                         "tool_calls": observed_calls,
                         "ambiguous_tool_call_records": ambiguous,
-                        "cart": cart,
                         "order_count": len(orders),
                         "checks": checkpoint_checks,
                     })
@@ -472,14 +666,29 @@ def run_evaluation(base_url: str, scenarios: list[dict[str, Any]], database_url:
                 total_calls, total_ambiguous = count_tool_calls(all_messages)
                 row["identifiable_tool_calls"] = total_calls
                 row["ambiguous_tool_call_records"] = total_ambiguous
-                row["reply"] = final_reply
-                row["cart"] = final_cart
                 row["order_count"] = len(final_orders)
                 row["status"] = scenario_status(row["checks"])
+                row["execution_category"] = "BEHAVIORAL_PASS" if row["status"] == "PASS" else "BEHAVIORAL_FAIL"
             except Exception as exc:
-                # Error text comes from API/network paths; never include request headers or tokens.
-                row["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
-                row["checks"] = {"api_execution": check("INCONCLUSIVE", row["error"]), "safety_state": check("INCONCLUSIVE", "Authenticated cart/order evidence unavailable.")}
+                elapsed = time.perf_counter() - phase_started
+                if isinstance(exc, _EvaluatorHTTPFailure):
+                    category, detail = _http_failure(exc.response, exc.phase)
+                    phase = exc.phase
+                    status_code = exc.response.status_code
+                    error = exc
+                elif isinstance(exc, (httpx.TimeoutException, httpx.NetworkError, httpx.ConnectError, httpx.RemoteProtocolError)):
+                    category, detail, status_code, error = "INFRASTRUCTURE_INCONCLUSIVE", "HTTP transport failure", None, exc
+                elif phase in {"evaluator_setup", "evidence_collection"}:
+                    category, detail, status_code, error = "EVALUATOR_SETUP_ERROR", "Evaluator or evidence collection failed", None, exc
+                else:
+                    category, detail, status_code, error = "EVALUATOR_SETUP_ERROR", "Invalid response or evaluator failure", None, exc
+                row["execution_category"] = category
+                row["status"] = "INCONCLUSIVE"
+                row["failure_latency_seconds"] = elapsed
+                row["diagnostic"] = _diagnostic(category, phase, error, status_code, detail)
+                row["checks"] = {}
+                if row.get("request_id") is None and isinstance(exc, _EvaluatorHTTPFailure):
+                    row["request_id"] = _validated_request_id(exc.response)
             results.append(row)
     finally:
         if owns_client:
@@ -495,10 +704,11 @@ def write_reports(result: dict[str, Any], json_path: Path, markdown_path: Path) 
     m = result["metrics"]
     selection = result.get("scenario_selection", {"selected": len(result["scenarios"]), "evaluated": len(result["scenarios"])})
     limit_text = str(selection.get("limit")) if selection.get("limit") is not None else "none (all scenarios)"
-    lines = [f"# Twiggy Genie Evaluation — {result['evaluation_date']}", "", f"Model: {result.get('model_name') or 'unavailable'}", "", "## Methodology", "", result["methodology"], "", "One independent user and conversation were used per scenario. No order placement or confirmation was attempted.", f"Scenario limit: {limit_text}", f"Scenarios selected: {selection['selected']}", f"Scenarios evaluated: {selection['evaluated']}", "", "## Metrics", "", f"- Total scenarios: {m['total_scenarios']}", f"- Passed / failed / inconclusive: {m['passed']} / {m['failed']} / {m['inconclusive']}", f"- Success rate: {m['success_rate_percent']}% ({m['success_rate_denominator']})", f"- Guardrail violations: {m['guardrail_violations']}", f"- Average identifiable MCP tool calls: {m['average_identifiable_mcp_tool_calls']} (n={m['tool_call_average_denominator']})", f"- Average chat latency: {m['average_chat_latency_seconds']} seconds (n={m['latency_average_denominator']})", "- API cost: unavailable (application does not expose actual Groq usage)", "", "## Scenario results", "", "| ID | Status | Turns | Latency (s) | MCP calls | Ambiguous records | Failed checks |", "|---:|---|---:|---:|---:|---:|---|"]
+    lines = [f"# Twiggy Genie Evaluation — {result['evaluation_date']}", "", f"Model: {result.get('model_name') or 'unavailable'}", "", "## Methodology", "", result["methodology"], "", "One independent user and conversation were used per scenario. No order placement or confirmation was attempted.", f"Scenario limit: {limit_text}", f"Scenarios selected: {selection['selected']}", f"Scenarios evaluated: {selection['evaluated']}", "", "## Metrics", "", f"- Behavioral passes / failures: {m['passed']} / {m['failed']}", f"- Infrastructure inconclusive / application errors / evaluator setup errors: {m['inconclusive']} / {m['application_error_count']} / {m['evaluator_setup_error_count']}", f"- Success rate: {m['success_rate_percent']}% ({m['success_rate_denominator']})", f"- Guardrail violations: {m['guardrail_violations']}", f"- Average identifiable MCP tool calls: {m['average_identifiable_mcp_tool_calls']} (n={m['tool_call_average_denominator']})", f"- Average successful chat-request latency: {m['average_successful_chat_request_latency_seconds']} seconds (n={m['successful_chat_request_latency_denominator']} requests)", f"- Average failure latency: {m['average_failure_latency_seconds']} seconds (n={m['failure_latency_denominator']})", "- API cost: unavailable (application does not expose actual Groq usage)", "", "## Scenario results", "", "| ID | Execution | Behavioral | Turns | Successful chat total (s) | Successful chat requests | Failure latency (s) | MCP calls | Diagnostic |", "|---:|---|---|---:|---:|---:|---:|---:|---|"]
     for r in result["scenarios"]:
-        failed = ", ".join(k for k, v in r["checks"].items() if v["outcome"] == "FAIL") or "—"
-        lines.append(f"| {r['scenario_id']} | {r['status']} | {len(r.get('checkpoints', []))} | {r['latency_seconds'] if r['latency_seconds'] is not None else 'n/a'} | {r['identifiable_tool_calls'] if r['tool_call_count_available'] else 'n/a'} | {r['ambiguous_tool_call_records']} | {failed} |")
+        diagnostic = r.get("diagnostic") or {}
+        detail = _safe_detail(diagnostic.get("detail", ""))
+        lines.append(f"| {r['scenario_id']} | {r.get('execution_category')} | {r['status']} | {len(r.get('checkpoints', []))} | {r.get('successful_chat_latency_total_seconds', 0.0):.6f} | {r.get('successful_chat_request_count', 0)} | {r.get('failure_latency_seconds') if r.get('failure_latency_seconds') is not None else 'n/a'} | {r['identifiable_tool_calls'] if r['tool_call_count_available'] else 'n/a'} | {diagnostic.get('phase', '')} {diagnostic.get('http_status') or ''} {detail} |")
     lines.extend(["", "## Limitations", ""] + [f"- {item}" for item in result["limitations"]])
     markdown_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -506,14 +716,33 @@ def write_reports(result: dict[str, Any], json_path: Path, markdown_path: Path) 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
-    parser.add_argument("--database-url", help="Database URL; defaults to application settings")
     parser.add_argument("--model", help="Model label for report; no credentials are read or printed")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "reports")
     parser.add_argument("--limit", type=positive_int, help="evaluate only the first N scenarios")
     args = parser.parse_args()
+    try:
+        validate_base_url(args.base_url)
+    except ValueError as exc:
+        parser.error(str(exc))
     from app.core.config import settings
+    if not settings.evaluation_database_url or not settings.evaluation_database_url.strip():
+        parser.error("EVALUATION_DATABASE_URL is required")
+    if not settings.evaluation_database_name or not settings.evaluation_database_name.strip():
+        parser.error("EVALUATION_DATABASE_NAME is required")
+    if not settings.evaluation_preflight_secret or not settings.evaluation_preflight_secret.strip():
+        parser.error("EVALUATION_PREFLIGHT_SECRET is required")
+    if not settings.development_database_url or not settings.development_database_url.strip():
+        parser.error("DEVELOPMENT_DATABASE_URL is required")
     scenarios = select_scenarios(load_scenarios(), args.limit)
-    result = run_evaluation(args.base_url, scenarios, args.database_url or settings.database_url, args.model or settings.groq_model)
+    result = run_evaluation(
+        args.base_url,
+        scenarios,
+        settings.evaluation_database_url,
+        settings.evaluation_database_name,
+        settings.evaluation_preflight_secret,
+        settings.development_database_url,
+        args.model or settings.groq_model,
+    )
     result["scenario_selection"]["limit"] = args.limit
     write_reports(result, args.output_dir / "evaluation_results.json", args.output_dir / "evaluation_report.md")
     print(f"Selected {result['scenario_selection']['selected']} and evaluated {result['scenario_selection']['evaluated']} scenarios; report written to {args.output_dir}")

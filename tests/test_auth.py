@@ -40,6 +40,7 @@ def auth_client(monkeypatch: pytest.MonkeyPatch):
     app.dependency_overrides[get_db] = override_get_db
     monkeypatch.setattr(settings, "jwt_secret_key", TEST_SECRET)
     monkeypatch.setattr(settings, "jwt_access_token_expire_minutes", 30)
+    monkeypatch.setattr(settings, "evaluation_preflight_secret", "evaluation-preflight-test-secret")
     with TestClient(app) as client:
         yield client, test_session_factory
     app.dependency_overrides.clear()
@@ -256,3 +257,79 @@ def test_one_users_token_only_returns_that_users_profile(auth_client) -> None:
     assert first_profile["city"] == "Bengaluru"
     assert second_profile["diet"] == "nonveg"
     assert second_profile["city"] == "Mumbai"
+
+
+def test_database_identity_preflight_uses_read_only_connected_session(auth_client, monkeypatch):
+    client, _ = auth_client
+    calls = []
+
+    class Result:
+        def mappings(self):
+            return self
+
+        def one(self):
+            return {"database_name": "twiggy_eval", "cluster_identifier": "cluster-test-01"}
+
+    def execute(_session, statement, *args, **kwargs):
+        calls.append(str(statement))
+        return Result()
+
+    monkeypatch.setattr(Session, "execute", execute)
+    response = client.get(
+        "/api/eval/database-identity",
+        headers={"X-Evaluation-Preflight-Secret": "evaluation-preflight-test-secret"},
+    )
+
+    assert response.status_code == 200
+    assert set(response.json()) == {"identity_fingerprint"}
+    assert len(response.json()["identity_fingerprint"]) == 64
+    assert len(calls) == 1
+    assert calls[0].lstrip().upper().startswith("SELECT")
+    assert not any(word in calls[0].upper() for word in ("INSERT", "UPDATE", "DELETE", "CREATE", "DROP"))
+
+
+@pytest.mark.parametrize("header,status", [(None, 401), ("wrong-secret", 401)])
+def test_database_identity_rejects_unauthenticated_or_invalid_secret(auth_client, header, status, monkeypatch):
+    client, _ = auth_client
+    calls = []
+
+    def execute(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("database query must not run without valid preflight authentication")
+
+    monkeypatch.setattr(Session, "execute", execute)
+    headers = {} if header is None else {"X-Evaluation-Preflight-Secret": header}
+    response = client.get("/api/eval/database-identity", headers=headers)
+
+    assert response.status_code == status
+    assert "evaluation-preflight-test-secret" not in response.text
+    assert calls == []
+
+
+def test_database_identity_fails_closed_when_api_secret_missing(auth_client, monkeypatch):
+    client, _ = auth_client
+    monkeypatch.setattr(settings, "evaluation_preflight_secret", None)
+    response = client.get(
+        "/api/eval/database-identity",
+        headers={"X-Evaluation-Preflight-Secret": "evaluation-preflight-test-secret"},
+    )
+
+    assert response.status_code == 503
+    assert "evaluation-preflight-test-secret" not in response.text
+
+
+def test_database_identity_query_failure_is_sanitized(auth_client, monkeypatch):
+    client, _ = auth_client
+
+    def execute(*args, **kwargs):
+        raise RuntimeError("postgresql://user:private@host/database")
+
+    monkeypatch.setattr(Session, "execute", execute)
+    response = client.get(
+        "/api/eval/database-identity",
+        headers={"X-Evaluation-Preflight-Secret": "evaluation-preflight-test-secret"},
+    )
+
+    assert response.status_code == 503
+    assert "private" not in response.text
+    assert "postgresql://" not in response.text

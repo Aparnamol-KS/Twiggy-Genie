@@ -69,7 +69,7 @@ def register_discovery_tools(server: MCPServer) -> None:
 
     @server.tool(
         name="search_restaurants",
-        description="Search restaurants using name, city, cuisine, availability, price, and rating filters.",
+        description="Find restaurant options when the user needs discovery or the requested restaurant is not already known. Combine name, city, cuisine, availability, price, and rating filters. Use the returned restaurant IDs with get_menu; do not repeat a search when current results already answer the request.",
         structured_output=True,
     )
     def search_restaurants(
@@ -103,7 +103,7 @@ def register_discovery_tools(server: MCPServer) -> None:
 
     @server.tool(
         name="get_menu",
-        description="Retrieve a restaurant and its menu by its R### restaurant ID.",
+        description="Retrieve a restaurant's dishes by the actual R### restaurant ID returned by search_restaurants or already present in current conversation context. Inspect this menu before choosing a dish; it includes dish IDs, prices, dietary flags, and allergens. Reuse current menu results instead of fetching the same menu again.",
         structured_output=True,
     )
     def get_menu(

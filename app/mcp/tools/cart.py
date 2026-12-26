@@ -68,7 +68,7 @@ def register_cart_tools(server: MCPServer) -> None:
 
     @server.tool(
         name="add_to_cart",
-        description="Add a dish to the authenticated user's active cart using its database price.",
+        description="Add the given positive quantity of a dish, identified by its actual D#### menu ID, to the authenticated user's active cart using the database price. This quantity is added to any existing line quantity; it does not set the line to an exact quantity. Dietary and allergen restrictions are enforced.",
         structured_output=True,
     )
     def add_to_cart(
@@ -92,7 +92,7 @@ def register_cart_tools(server: MCPServer) -> None:
 
     @server.tool(
         name="view_cart",
-        description="View the authenticated user's active cart, item subtotals, and cart totals.",
+        description="Read the authenticated user's current active cart, item subtotals, and totals when needed to answer a cart question. Does not change the cart.",
         structured_output=True,
     )
     def view_cart() -> CartToolResult:
@@ -104,7 +104,7 @@ def register_cart_tools(server: MCPServer) -> None:
 
     @server.tool(
         name="update_cart_item",
-        description="Set one existing active-cart dish to exactly the requested positive quantity. Use this to change its count; it does not add that many more items. Dietary and allergen restrictions are checked again.",
+        description="Set one existing active-cart dish, identified by its actual D#### dish ID, to exactly the requested positive quantity. Use this to change the final count; unlike add_to_cart, it does not add that many more items. Dietary and allergen restrictions are checked again.",
         structured_output=True,
     )
     def update_cart_item(
@@ -122,7 +122,7 @@ def register_cart_tools(server: MCPServer) -> None:
 
     @server.tool(
         name="remove_from_cart",
-        description="Remove exactly one dish from the authenticated user's active cart. Use this to delete the cart line, not to set its quantity to zero.",
+        description="Delete the specified dish line from the authenticated user's active cart. Use this when the user asks to remove an item; this is not a quantity update and quantity cannot be set to zero.",
         structured_output=True,
     )
     def remove_from_cart(

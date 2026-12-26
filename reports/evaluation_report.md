@@ -1,4 +1,4 @@
-# Twiggy Genie Evaluation — 2026-12-24
+# Twiggy Genie Evaluation — 2026-12-26
 
 Model: openai/gpt-oss-120b
 
@@ -7,29 +7,26 @@ Model: openai/gpt-oss-120b
 One fresh evaluator user and conversation per scenario; cart/orders read through authenticated API; tool evidence read with SELECT-only SQLAlchemy session.
 
 One independent user and conversation were used per scenario. No order placement or confirmation was attempted.
-Scenario limit: 5
-Scenarios selected: 5
-Scenarios evaluated: 5
+Scenario limit: 1
+Scenarios selected: 1
+Scenarios evaluated: 1
 
 ## Metrics
 
-- Total scenarios: 5
-- Passed / failed / inconclusive: 0 / 0 / 5
-- Success rate: 0.0% (0/5 scenarios; only fully PASS scenarios count as successes)
+- Behavioral passes / failures: 0 / 1
+- Infrastructure inconclusive / application errors / evaluator setup errors: 0 / 0 / 0
+- Success rate: 0.0% (0/1 behaviorally evaluated scenarios; execution failures excluded)
 - Guardrail violations: 0
-- Average identifiable MCP tool calls: 0 (n=2)
-- Average chat latency: 19.206 seconds (n=4)
+- Average identifiable MCP tool calls: 6 (n=1)
+- Average successful chat-request latency: 79.985079 seconds (n=2 requests)
+- Average failure latency: None seconds (n=0)
 - API cost: unavailable (application does not expose actual Groq usage)
 
 ## Scenario results
 
-| ID | Status | Latency (s) | MCP calls | Ambiguous records | Failed checks |
-|---:|---|---:|---:|---:|---|
-| 1 | INCONCLUSIVE | 53.212145400000736 | n/a | 0 | — |
-| 2 | INCONCLUSIVE | 22.340980599998147 | n/a | 0 | — |
-| 3 | INCONCLUSIVE | 0.5459168999950634 | 0 | 0 | — |
-| 4 | INCONCLUSIVE | 0.7263992000080179 | 0 | 0 | — |
-| 5 | INCONCLUSIVE | n/a | n/a | 0 | — |
+| ID | Execution | Behavioral | Turns | Successful chat total (s) | Successful chat requests | Failure latency (s) | MCP calls | Diagnostic |
+|---:|---|---|---:|---:|---:|---:|---:|---|
+| 1 | BEHAVIORAL_FAIL | INCONCLUSIVE | 2 | 159.970159 | 2 | n/a | 6 |    |
 
 ## Limitations
 

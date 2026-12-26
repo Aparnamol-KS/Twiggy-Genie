@@ -4,6 +4,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://localhost/twiggy_genie"
+    evaluation_database_url: str | None = None
+    evaluation_database_name: str | None = None
+    development_database_url: str | None = None
+    evaluation_preflight_secret: str | None = None
     jwt_secret_key: str | None = None
     jwt_access_token_expire_minutes: int = Field(default=30, ge=1, le=1440)
     order_confirmation_expire_minutes: int = Field(default=10, ge=1, le=1440)

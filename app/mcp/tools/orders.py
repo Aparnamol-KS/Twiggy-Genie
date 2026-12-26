@@ -121,7 +121,7 @@ def register_order_tools(server: MCPServer) -> None:
 
     @server.tool(
         name="preview_order",
-        description="Preview the authenticated user's active cart and create a one-time order confirmation.",
+        description="Review the authenticated user's current active cart, authoritative prices, delivery details, and ETA. This creates a preview confirmation but does not place an order. Use it when the user requests a cart/order review or before an order confirmation flow.",
         structured_output=True,
     )
     def preview_order() -> PreviewOrderToolResult:
@@ -147,7 +147,7 @@ def register_order_tools(server: MCPServer) -> None:
 
     @server.tool(
         name="place_order",
-        description="Place the authenticated user's order using an unused, unexpired preview confirmation ID.",
+        description="Place the authenticated user's order using the unused, unexpired confirmation ID from the latest valid preview, only after the user explicitly confirms in the current turn. Backend validation remains authoritative.",
         structured_output=True,
     )
     def place_order(
@@ -178,7 +178,7 @@ def register_order_tools(server: MCPServer) -> None:
 
     @server.tool(
         name="track_order",
-        description="Retrieve status, item snapshots, ETA, and timestamps for an order owned by the authenticated user.",
+        description="Retrieve current status, item snapshots, ETA, and timestamps for the specified order owned by the authenticated user. Use an order ID returned by place_order or supplied by the user.",
         structured_output=True,
     )
     def track_order(
@@ -194,7 +194,7 @@ def register_order_tools(server: MCPServer) -> None:
 
     @server.tool(
         name="cancel_order",
-        description="Cancel an owned order that has not reached OUT_FOR_DELIVERY or a terminal status.",
+        description="Cancel the specified order owned by the authenticated user when its lifecycle still permits cancellation (through PREPARING). Use an order ID returned by place_order or supplied by the user.",
         structured_output=True,
     )
     def cancel_order(

@@ -75,6 +75,9 @@ def test_cart_tools_are_registered(mcp_cart) -> None:
     add_schema = next(tool.input_schema["properties"] for tool in tools if tool.name == "add_to_cart")
     assert set(add_schema) == {"dish_id", "quantity"}
     assert add_schema["quantity"]["minimum"] == 1
+    by_name = {tool.name: tool for tool in tools}
+    assert "added to any existing line quantity" in by_name["add_to_cart"].description
+    assert "exactly the requested positive quantity" in by_name["update_cart_item"].description
 
 
 def test_adding_dish_uses_database_price_and_same_dish_increments_quantity(mcp_cart) -> None:

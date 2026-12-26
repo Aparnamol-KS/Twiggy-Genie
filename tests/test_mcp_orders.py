@@ -96,6 +96,9 @@ def test_order_tools_are_registered(mcp_orders) -> None:
     assert {tool.name for tool in tools} >= {"preview_order", "place_order", "track_order", "cancel_order"}
     place_schema = next(tool.input_schema for tool in tools if tool.name == "place_order")
     assert place_schema["required"] == ["confirmation_id"]
+    by_name = {tool.name: tool for tool in tools}
+    assert "does not place an order" in by_name["preview_order"].description
+    assert "explicitly confirms in the current turn" in by_name["place_order"].description
 
 
 def test_mcp_cannot_bypass_high_value_confirmation(mcp_orders) -> None:

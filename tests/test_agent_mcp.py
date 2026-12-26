@@ -301,6 +301,117 @@ def test_profile_is_in_system_context_and_legacy_service_call_works(monkeypatch:
     assert '"default_budget": 400.0' in content
     assert "unless the user explicitly specifies a different delivery city" in content
     assert "trusted application data" in content
+    assert "search restaurants only when" in content
+    assert "Retrieve that restaurant's menu before choosing" in content
+    assert "actual restaurant and dish IDs" in content
+    assert "does not place an order" in content
+    assert "exceeds ₹2,000" in content
+
+
+@pytest.mark.parametrize(
+    ("user_message", "tool_success", "should_return_immediately"),
+    [
+        ("Add two Test Dosa", True, True),
+        ("Add two Test Dosa and tell me what's in my cart", True, False),
+        ("Add this and show me the total", True, False),
+        ("Add one more and tell me the updated amount", True, False),
+        ("Add two Test Dosa", False, False),
+    ],
+)
+def test_cart_operation_early_return_requires_success_without_review_request(
+    monkeypatch: pytest.MonkeyPatch,
+    user_message: str,
+    tool_success: bool,
+    should_return_immediately: bool,
+) -> None:
+    provider_calls: list[dict[str, object]] = []
+    invoked: list[tuple[str, dict[str, object]]] = []
+
+    class FakeHttpClient:
+        def __init__(self, **_kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): return None
+
+    class FakeMCPClient:
+        def __init__(self, _transport): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): return None
+        async def list_tools(self):
+            return SimpleNamespace(tools=[SimpleNamespace(name="add_to_cart", description="Add", input_schema={})])
+        async def call_tool(self, name, arguments):
+            invoked.append((name, arguments))
+            return SimpleNamespace(structured_content={
+                "success": tool_success,
+                "error": None if tool_success else "Dietary restriction rejected the dish",
+                "items": [{"dish_id": "D0001", "name": "Test Dosa", "quantity": 2}] if tool_success else [],
+                "total": 20.5 if tool_success else 0,
+            }, content=[], is_error=False)
+
+    class FakeGroqClient:
+        def __init__(self): self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.complete))
+        async def complete(self, **kwargs):
+            provider_calls.append(kwargs)
+            message = (
+                FakeAssistantMessage(tool_calls=[_tool_call("add-1", "add_to_cart", '{"dish_id":"D0001","quantity":2}')])
+                if len(provider_calls) == 1
+                else FakeAssistantMessage(content="Provider follow-up response")
+            )
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+        async def close(self): pass
+
+    monkeypatch.setattr(agent, "create_groq_client", FakeGroqClient)
+    monkeypatch.setattr(agent.httpx2, "AsyncClient", FakeHttpClient)
+    monkeypatch.setattr(agent, "streamable_http_client", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(agent, "Client", FakeMCPClient)
+
+    reply = anyio.run(agent.send_message_with_tools, user_message, "jwt")
+
+    if should_return_immediately:
+        assert reply == "Added 2 × Test Dosa to your cart. Your cart total is ₹20.50."
+        assert len(provider_calls) == 1
+    else:
+        assert reply == "Provider follow-up response"
+        assert len(provider_calls) == 2
+    assert invoked == [("add_to_cart", {"dish_id": "D0001", "quantity": 2})]
+
+
+def test_duplicate_restaurant_search_is_reused_within_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    invoked: list[tuple[str, dict[str, object]]] = []
+    provider_calls: list[dict[str, object]] = []
+
+    class FakeHttpClient:
+        def __init__(self, **_kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): return None
+
+    class FakeMCPClient:
+        def __init__(self, _transport): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): return None
+        async def list_tools(self):
+            return SimpleNamespace(tools=[SimpleNamespace(name="search_restaurants", description="Search", input_schema={})])
+        async def call_tool(self, name, arguments):
+            invoked.append((name, arguments))
+            return SimpleNamespace(structured_content={"success": True, "restaurants": [{"id": "R001"}]}, content=[], is_error=False)
+
+    class FakeGroqClient:
+        def __init__(self): self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.complete))
+        async def complete(self, **kwargs):
+            provider_calls.append(kwargs)
+            if len(provider_calls) < 3:
+                message = FakeAssistantMessage(tool_calls=[_tool_call(f"search-{len(provider_calls)}", "search_restaurants", '{"city":"Pune"}')])
+            else:
+                message = FakeAssistantMessage(content="R001 is available.")
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+        async def close(self): pass
+
+    monkeypatch.setattr(agent, "create_groq_client", FakeGroqClient)
+    monkeypatch.setattr(agent.httpx2, "AsyncClient", FakeHttpClient)
+    monkeypatch.setattr(agent, "streamable_http_client", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(agent, "Client", FakeMCPClient)
+
+    assert anyio.run(agent.send_message_with_tools, "Find restaurants in Pune", "jwt") == "R001 is available."
+    assert invoked == [("search_restaurants", {"city": "Pune"})]
 
 
 def test_multiple_tool_calls_are_sent_to_mcp(monkeypatch: pytest.MonkeyPatch) -> None:
