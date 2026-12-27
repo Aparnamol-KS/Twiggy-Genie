@@ -1,16 +1,11 @@
-# Twiggy Genie
-
-### AI-powered food ordering through MCP
-
-**India AI Open – Round 2 | AI Engineer Build Challenge**
+# Twiggy Genie :  AI-powered food ordering through MCP
 
 Twiggy Genie is an AI-powered food-ordering application that allows users to discover restaurants, explore menus, manage shopping carts and track orders through natural-language conversations.
 
 It connects an AI agent to a food-commerce backend using the Model Context Protocol (MCP). Users can interact with the system through an AI assistant instead of manually navigating every ordering operation.
 
-**GitHub Repository:** [https://github.com/Aparnamol-KS/Twiggy-Genie](https://github.com/Aparnamol-KS/Twiggy-Genie)
-**Live Application:** Not supplied in this repository. Add the deployed application URL after deployment.
-**MCP Endpoint:** Not supplied in this repository. Add the public base URL with `/mcp` after deployment.
+- **Live Application:** https://twiggy-genie-iota-sage.vercel.app/
+- **MCP Endpoint:** https://twiggy-genie-rb8r.onrender.com/mcp
 
 ---
 
@@ -25,13 +20,6 @@ The system is designed around three principles:
 - Natural-language interaction.
 - Safe and controlled commerce operations.
 - Transparent tool execution and order management.
-
-## System Architecture
-
-![Twiggy Genie System Architecture](architecture.png)
-
-For a detailed explanation of the system components, data flow,
-MCP tools, AI agent and safety mechanisms, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## 2. Key Features
 
@@ -85,11 +73,10 @@ MCP tools, AI agent and safety mechanisms, see [ARCHITECTURE.md](ARCHITECTURE.md
 | Primary model      | openai/gpt-oss-120b                   |
 | MCP                | MCP Python SDK, Streamable HTTP       |
 | Frontend           | React, Vite, TypeScript, Tailwind CSS |
-| Testing            | Pytest                                |
-| Evaluation         | Custom Python evaluation framework    |
 
 ## 4. System Architecture
 
+![Twiggy Genie System Architecture](architecture.png)
 Twiggy Genie follows a frontend–backend–agent architecture.
 
 1. **Frontend:** Receives user messages, displays conversational responses, tool activity and cart information.
@@ -206,10 +193,6 @@ The evaluator checks:
 - Refusal and clarification behavior.
 - Confirmation-related reply wording and high-value prompt behavior using heuristics; the evaluator does not exercise actual placement or high-value approval endpoints.
 - Identifiable MCP tool calls.
-
-Cart and order states are retrieved through authenticated read-only API routes. Persisted conversation tool metadata is inspected using a SELECT-only SQLAlchemy session.
-
-The evaluator does not call order-placement or high-value confirmation endpoints.
 
 ### Running the Evaluator
 
@@ -352,9 +335,6 @@ The backend reads these environment variables from `.env` (Pydantic Settings): `
 
 The default Groq model is `openai/gpt-oss-120b`; Gemini defaults to `gemini-3.5-flash-lite`. Gemini is attempted only after a Groq rate-limit response (HTTP 429) or temporary server response (HTTP 5xx), and only when `GEMINI_API_KEY` is configured. Other Groq errors do not trigger fallback.
 
-### Deployment and demo values
-
-No deployment configuration, live URL or demo credentials are included in the repository. Supply the deployed application URL and public MCP base URL after deployment; configure production database, JWT and provider credentials in the hosting environment without publishing them. No demo login is documented because none is provided here.
 
 ## 10. API and Service Endpoints
 
@@ -389,11 +369,9 @@ Run the automated test suite:
 uv run pytest -q
 ```
 
-Focused MCP and agent tests can be executed separately.
 
-**Latest recorded local verification:** 426 tests passed at the last full-suite verification before the final evaluation freeze. This is a historical test result, not a claim that a new test run was performed immediately before submission.
+**Latest recorded local verification:** 444 tests passed at the last full-suite verification before the final evaluation freeze.
 
-##
 
 ## 12. AI Usage Log
 
@@ -411,19 +389,26 @@ AI tools were used as development assistance during the implementation process.
 
 The application code, integrations, testing and debugging were developed and verified as part of the project workflow. AI assistance was used as a development aid; implementation decisions and final verification remain the developer's responsibility.
 
-## 15. Known Limitations
+## 13. Known Limitations
 
-- Dataset coverage does not guarantee an exact matching dish for every request.
-- Evaluation language checks rely partly on regex heuristics.
-- AI provider rate limits can affect evaluation availability.
-- Gemini fallback has encountered conversation-history ordering errors during some multi-turn tool interactions; fallback behavior is therefore not established as error-free.
-- Actual AI API cost is not available through the current evaluator.
-- Some evaluation scenarios remain inconclusive due to infrastructure failures or insufficient evidence.
+- **Dataset Coverage:** The restaurant and dish dataset does not guarantee an exact matching dish for every user request. Recommendations depend on the availability and accuracy of the stored data.
 
-These limitations are retained in the evaluation records rather than being presented as successful outcomes.
+- **AI Provider Rate Limits:** Large prompts, extended conversations and multiple tool-calling rounds may exceed the Groq provider's token-per-minute quota, temporarily affecting AI responses and evaluation availability. Some token-limit errors may be returned as HTTP 413 and may not trigger the configured Gemini fallback.
 
-## Competition requirements status
+- **Context Size:** Conversation history and tool outputs are managed to limit context growth. However, complex requests involving multiple tool interactions can still generate large AI requests.
 
-The repository contains project notes in `AGENTS.md`, but no official competition brief, rules, evaluation rubric or submission checklist was found in the repository. The claims in those project notes cannot independently verify official compliance. Competition-specific requirements such as the required live availability period, walkthrough format, submission process and judging criteria therefore remain unverified here.
+- **Gemini Fallback Reliability:** Gemini fallback has encountered conversation-history ordering errors during some multi-turn tool interactions. Its behavior is therefore not considered fully reliable across all conversation scenarios.
 
-##
+- **Evaluation Heuristics:** Some evaluation language checks rely on regex-based heuristics and may not capture every variation in natural-language responses.
+
+- **Evaluation Inconclusiveness:** Some scenarios remain inconclusive due to infrastructure failures, provider errors or insufficient evidence. These are not reported as successful outcomes.
+
+- **AI API Cost Tracking:** Actual AI API usage costs are not available through the current evaluator.
+
+- **Free-tier Hosting:** The backend is hosted on Render's free tier and may experience cold-start delays after periods of inactivity.
+
+- **Third-party Dependencies:** AI-powered features depend on external model providers and hosting services. Their availability, rate limits, response times and service policies may affect application performance.
+
+These limitations reflect the current dataset, evaluation methodology, deployment configuration and external service dependencies.
+
+
