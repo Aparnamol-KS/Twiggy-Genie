@@ -132,8 +132,18 @@ SCOPE_PREDEFINED_REPLIES = {
     SCOPE_OUT_OF_SCOPE: "I’m here to help with food ordering, including restaurants, menus, dietary needs, carts, and orders.",
     SCOPE_CLARIFY: "Are you asking about restaurant options, your cart, or an existing order?",
 }
+
+
 _EXPLICIT_ORDER_CONFIRMATION = re.compile(
-    r"^(?:yes|yes\s*,?\s*confirm\s+my\s+order|i\s+confirm|confirm\s+the\s+order)[.!]*$",
+    r"^(?:"
+    r"yes|"
+    r"yes\s*,?\s*i\s+confirm(?:\s+this)?\s+order|"
+    r"yes\s*,?\s*confirm\s+(?:my|this|the)\s+order|"
+    r"yes\s*,?\s*place\s+the\s+order(?:\s+now)?|"
+    r"i\s+confirm(?:\s+this)?\s+order|"
+    r"confirm\s+(?:my|this|the)\s+order|"
+    r"place\s+the\s+order(?:\s+now)?"
+    r")[.!]*$",
     re.IGNORECASE,
 )
 _EXPLICIT_CART_REVIEW = re.compile(

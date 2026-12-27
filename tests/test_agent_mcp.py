@@ -1118,6 +1118,21 @@ def test_place_order_tool_is_blocked_without_unambiguous_current_turn_approval(m
     assert recorded == []
 
 
+@pytest.mark.parametrize("message", [
+    "Yes, I confirm this order.",
+    "Yes place the order now",
+    "yes, confirm my order",
+    "I confirm this order.",
+])
+def test_explicit_order_confirmation_phrases_are_accepted(message):
+    assert agent._is_explicit_order_confirmation(message) is True
+
+
+@pytest.mark.parametrize("message", ["okay", "sounds good"])
+def test_ambiguous_order_confirmation_phrases_are_rejected(message):
+    assert agent._is_explicit_order_confirmation(message) is False
+
+
 @pytest.mark.parametrize("message", ["Yes", "Yes, confirm my order", "I confirm", "Confirm the order"])
 def test_clear_current_turn_confirmation_records_approval_for_exact_preview(monkeypatch, message):
     preview_id = "0880bb16-3e84-4452-b595-4f9a8a08cb8f"
