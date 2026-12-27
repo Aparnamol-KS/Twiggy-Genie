@@ -9,8 +9,8 @@ Twiggy Genie is an AI-powered food-ordering application that allows users to dis
 It connects an AI agent to a food-commerce backend using the Model Context Protocol (MCP). Users can interact with the system through an AI assistant instead of manually navigating every ordering operation.
 
 **GitHub Repository:** [https://github.com/Aparnamol-KS/Twiggy-Genie](https://github.com/Aparnamol-KS/Twiggy-Genie)
-**Live Application:** [ADD DEPLOYED APPLICATION URL]
-**MCP Endpoint:** [ADD PUBLIC MCP ENDPOINT]/mcp
+**Live Application:** Not supplied in this repository. Add the deployed application URL after deployment.
+**MCP Endpoint:** Not supplied in this repository. Add the public base URL with `/mcp` after deployment.
 
 ---
 
@@ -81,7 +81,7 @@ MCP tools, AI agent and safety mechanisms, see [ARCHITECTURE.md](ARCHITECTURE.md
 | Database           | PostgreSQL                            |
 | ORM and migrations | SQLAlchemy, Alembic                   |
 | Authentication     | JWT, Argon2                           |
-| AI integration     | Groq, Gemini fallback                 |
+| AI integration     | Groq primary, Gemini fallback on transient Groq errors |
 | Primary model      | openai/gpt-oss-120b                   |
 | MCP                | MCP Python SDK, Streamable HTTP       |
 | Frontend           | React, Vite, TypeScript, Tailwind CSS |
@@ -96,9 +96,9 @@ Twiggy Genie follows a frontend–backend–agent architecture.
 2. **Agent layer:** Interprets user requests, maintains conversation context and determines which tools to invoke.
 3. **MCP server:** Exposes commerce operations through authenticated MCP tools.
 4. **Commerce API:** Handles authentication, restaurant discovery, cart operations, order previews, placement and tracking.
-5. **Database:** Stores users, restaurants, dishes, carts, orders and conversation-related information.
+5. **Database:** PostgreSQL stores users, restaurants, dishes, carts, orders, confirmations, conversations and conversation messages.
 
-The AI agent does not directly modify database records. Commerce operations are performed through the backend's validated APIs and MCP tools.
+The agent invokes commerce operations through authenticated MCP tools. The FastAPI application also owns conversation persistence and validates order approval before the placement tool can run.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the detailed architecture, data model, workflows and design decisions.
 
@@ -121,7 +121,9 @@ Twiggy Genie exposes commerce operations through an authenticated MCP Streamable
 | `track_order`        | Track order status               |
 | `cancel_order`       | Cancel an eligible order         |
 
-The MCP server uses authenticated requests and validates operations through the commerce backend.
+The MCP server uses the application's JWT bearer tokens. Its middleware validates each request and associates it with an existing user; tool operations are scoped to that user and validated against backend rules.
+
+Conversation history is stored by authenticated conversation APIs, not by MCP. Users can create, list, resume and delete their own conversations. The agent sends bounded recent history and a separately stored summary when available; stored text is context and never order authorization.
 
 ### Order Confirmation Workflow
 
@@ -134,7 +136,7 @@ The order workflow separates cart management, preview and placement.
 5. The user must explicitly confirm the order.
 6. The backend validates the confirmation, preview expiry and cart state before allowing placement.
 
-For high-value orders exceeding ₹2,000, a separate authenticated approval is required.
+For orders above ₹2,000, the authenticated user must also approve the high-value preview through the dedicated REST confirmation endpoint. A conversational “yes” alone does not satisfy this separate approval. Order placement checks both applicable approvals, preview expiry and whether the cart still matches the saved snapshot.
 
 This prevents the agent from treating an ordinary request to explore or add items as permission to place an order.
 
@@ -144,9 +146,9 @@ Safety checks are implemented across the commerce API and MCP operations.
 
 ### Dietary and Allergen Validation
 
-- Validate dish dietary properties against the user's profile.
-- Check declared allergen information before cart and order operations.
-- Treat missing or unknown allergen metadata conservatively.
+- Validate dish dietary properties against the user's profile before cart and order operations.
+- Reject dishes whose recorded allergens overlap the user's declared allergens.
+- The dataset has explicit allergen fields; the application uses those records, which cannot prove absence of undeclared cross-contamination.
 - Support Jain dietary preferences.
 
 ### Order Confirmation
@@ -163,9 +165,9 @@ Safety checks are implemented across the commerce API and MCP operations.
 
 ### Prompt Injection Protection
 
-- Treat restaurant descriptions and other dataset content as untrusted data.
-- Do not interpret restaurant-provided text as system instructions.
-- Restrict agent operations to the available authenticated tools.
+- Treat restaurant and dish text, user messages, tool results and summaries as untrusted context; dataset text is not an instruction source.
+- Limit requested tool calls to the MCP tools discovered for the authenticated session, with deterministic checks for order placement.
+- Keep secrets out of user-facing provider errors and redact common credential forms in diagnostic logging.
 
 ### Restaurant Availability
 
@@ -202,7 +204,7 @@ The evaluator checks:
 - Dietary and allergen constraints.
 - Budget constraints.
 - Refusal and clarification behavior.
-- Order placement and confirmation safety.
+- Confirmation-related reply wording and high-value prompt behavior using heuristics; the evaluator does not exercise actual placement or high-value approval endpoints.
 - Identifiable MCP tool calls.
 
 Cart and order states are retrieved through authenticated read-only API routes. Persisted conversation tool metadata is inspected using a SELECT-only SQLAlchemy session.
@@ -229,7 +231,7 @@ To evaluate a limited number of scenarios:
 uv run python scripts/evaluate.py --limit 5
 ```
 
-Reports are generated in:
+By default, reports are generated in:
 
 - `reports/evaluation_results.json`
 - `reports/evaluation_report.md`
@@ -260,11 +262,23 @@ The evaluator records:
 
 Evaluation results should be interpreted using the recorded evidence. Inconclusive scenarios must not be reported as passes.
 
-### Current Evaluation Results
+## Evaluation Results and Remarks
 
-See the latest preserved evaluation reports in the `reports/` directory.
+The consolidated official evaluation covers 30 scenarios. The classifications are:
 
-[ADD FINAL CONSOLIDATED EVALUATION SUMMARY BEFORE SUBMISSION.]
+| Outcome | Scenarios |
+| --- | ---: |
+| PASS | 12 |
+| FAIL | 2 |
+| INCONCLUSIVE — behavioural | 7 |
+| INCONCLUSIVE — infrastructure | 9 |
+| **Total** | **30** |
+
+These results are **not a 100% behavioral success rate**. Only the 12 classified PASS are passes; inconclusive scenarios have not been counted as passes. The two FAIL outcomes record observed behavioral failures. Infrastructure inconclusives reflect provider or transport failures that prevented a behavioral determination, while behavioral inconclusives reflect insufficient evidence to establish the expected behavior.
+
+The evaluator uses heuristic checks for some natural-language expectations, so a matching phrase is not semantic proof. Empty carts and incomplete metadata can leave dietary or allergen checks unverified. Provider and MCP transport failures affected coverage, and the application does not expose actual model usage or API cost. No order-placement or high-value confirmation endpoint is called by the evaluator, so those checks do not demonstrate completed live orders.
+
+See the [consolidated official evaluation report](reports/final_summary/FINAL_EVALUATION_REPORT.md) and its [methodology and limitations](reports/final_summary/METHODOLOGY_AND_LIMITATIONS.md) for scenario-level classifications and evidence. Scenario 900 and quantity-update runs are custom tests; they are separate from, and excluded from, the official 30-scenario counts.
 
 ## 9. Installation and Local Setup
 
@@ -274,7 +288,7 @@ See the latest preserved evaluation reports in the `reports/` directory.
 - Node.js and npm.
 - PostgreSQL.
 - Groq API credentials.
-- Gemini API credentials for fallback operation.
+- Gemini API credentials if fallback operation is desired.
 
 ### Backend Setup
 
@@ -305,9 +319,19 @@ Apply database migrations:
 uv run alembic upgrade head
 ```
 
-Seed the database using the project's dataset seeding instructions.
+Seed or idempotently refresh restaurant and dish data:
 
-Start the backend using the project's configured FastAPI entry point.
+```powershell
+uv run python -m app.db.seed
+```
+
+Start the backend:
+
+```powershell
+uv run uvicorn app.main:app --reload
+```
+
+The API documentation is available locally at `http://127.0.0.1:8000/docs`.
 
 ### Frontend Setup
 
@@ -318,13 +342,19 @@ cd frontend
 npm install
 ```
 
-Configure the frontend environment variables using the provided example, then start the development server:
+The frontend has no checked-in `.env.example`. `VITE_API_BASE_URL` can override its API origin; otherwise it defaults to `http://127.0.0.1:8000`. For local development, start Vite:
 
 ```powershell
 npm run dev
 ```
 
-Refer to the project configuration and `.env.example` for the exact environment variable names and service URLs.
+The backend reads these environment variables from `.env` (Pydantic Settings): `DATABASE_URL`, `JWT_SECRET_KEY`, `JWT_ACCESS_TOKEN_EXPIRE_MINUTES`, `ORDER_CONFIRMATION_EXPIRE_MINUTES`, `ETA_AVERAGE_SPEED_KMH`, `GROQ_API_KEY`, `GROQ_MODEL`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `MCP_SERVER_URL`, `CONVERSATION_RECENT_MESSAGE_LIMIT`, `CONVERSATION_SUMMARY_THRESHOLD`, and `CORS_ORIGINS`. The evaluation runner additionally requires `EVALUATION_DATABASE_URL`, `EVALUATION_DATABASE_NAME`, `DEVELOPMENT_DATABASE_URL`, and `EVALUATION_PREFLIGHT_SECRET`; see `.env.example` for safe placeholders. Keep real values in the ignored local `.env` only.
+
+The default Groq model is `openai/gpt-oss-120b`; Gemini defaults to `gemini-3.5-flash-lite`. Gemini is attempted only after a Groq rate-limit response (HTTP 429) or temporary server response (HTTP 5xx), and only when `GEMINI_API_KEY` is configured. Other Groq errors do not trigger fallback.
+
+### Deployment and demo values
+
+No deployment configuration, live URL or demo credentials are included in the repository. Supply the deployed application URL and public MCP base URL after deployment; configure production database, JWT and provider credentials in the hosting environment without publishing them. No demo login is documented because none is provided here.
 
 ## 10. API and Service Endpoints
 
@@ -386,10 +416,14 @@ The application code, integrations, testing and debugging were developed and ver
 - Dataset coverage does not guarantee an exact matching dish for every request.
 - Evaluation language checks rely partly on regex heuristics.
 - AI provider rate limits can affect evaluation availability.
-- Gemini fallback has encountered conversation-history ordering errors during some multi-turn tool interactions.
+- Gemini fallback has encountered conversation-history ordering errors during some multi-turn tool interactions; fallback behavior is therefore not established as error-free.
 - Actual AI API cost is not available through the current evaluator.
 - Some evaluation scenarios remain inconclusive due to infrastructure failures or insufficient evidence.
 
 These limitations are retained in the evaluation records rather than being presented as successful outcomes.
+
+## Competition requirements status
+
+The repository contains project notes in `AGENTS.md`, but no official competition brief, rules, evaluation rubric or submission checklist was found in the repository. The claims in those project notes cannot independently verify official compliance. Competition-specific requirements such as the required live availability period, walkthrough format, submission process and judging criteria therefore remain unverified here.
 
 ##

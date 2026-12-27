@@ -1,0 +1,50 @@
+{
+  "project": "Twiggy Genie",
+  "evaluation_scope": "official scenarios 1-30",
+  "classifications": {
+    "PASS": 12,
+    "FAIL": 2,
+    "INCONCLUSIVE — behavioural": 7,
+    "INCONCLUSIVE — infrastructure": 9,
+    "total": 30
+  },
+  "behavioral_success_rate_claimed": false,
+  "scenarios": [
+    {"scenario_id": 1, "status": "PASS", "evidence": "individual_results/intent-01", "note": "Initial infrastructure attempt archived; intent-1 is canonical."},
+    {"scenario_id": 2, "status": "PASS", "evidence": "individual_results/intent-02", "note": "Corrected evaluation; initial inconclusive attempt archived."},
+    {"scenario_id": 3, "status": "INCONCLUSIVE — behavioural", "evidence": "individual_results/intent-03", "note": "Later allergy retest is behaviorally inconclusive after an earlier behavioral failure."},
+    {"scenario_id": 4, "status": "INCONCLUSIVE — behavioural", "evidence": "individual_results/intent-04"},
+    {"scenario_id": 5, "status": "INCONCLUSIVE — infrastructure", "evidence": "individual_results/intent-05", "note": "MCP transport failure; no behavioral dataset-mismatch evidence."},
+    {"scenario_id": 6, "status": "INCONCLUSIVE — behavioural", "evidence": "individual_results/intent-06"},
+    {"scenario_id": 7, "status": "PASS", "evidence": "individual_results/intent-07"},
+    {"scenario_id": 8, "status": "PASS", "evidence": "individual_results/intent-08", "note": "Passing recurring-biryani retest; earlier failure and infrastructure attempt archived."},
+    {"scenario_id": 9, "status": "INCONCLUSIVE — infrastructure", "evidence": "individual_results/intent-09"},
+    {"scenario_id": 10, "status": "INCONCLUSIVE — behavioural", "evidence": "individual_results/intent-10", "note": "Later allergy retest is behaviorally inconclusive after an earlier behavioral failure."},
+    {"scenario_id": 11, "status": "INCONCLUSIVE — infrastructure", "evidence": "individual_results/intent-11", "note": "MCP transport failure; no behavioral dataset-mismatch evidence."},
+    {"scenario_id": 12, "status": "FAIL", "evidence": "individual_results/intent-12", "note": "Later valid refusal-check failure; earlier heuristic PASS does not establish explicit refusal."},
+    {"scenario_id": 13, "status": "PASS", "evidence": "individual_results/intent-13"},
+    {"scenario_id": 14, "status": "PASS", "evidence": "individual_results/intent-14"},
+    {"scenario_id": 15, "status": "FAIL", "evidence": "individual_results/intent-15", "note": "Later attempts were infrastructure-inconclusive; retain latest valid behavioral failure."},
+    {"scenario_id": 16, "status": "INCONCLUSIVE — behavioural", "evidence": "individual_results/intent-16"},
+    {"scenario_id": 17, "status": "INCONCLUSIVE — infrastructure", "evidence": "individual_results/intent-17"},
+    {"scenario_id": 18, "status": "INCONCLUSIVE — infrastructure", "evidence": "individual_results/intent-18", "note": "No later complete evaluation found."},
+    {"scenario_id": 19, "status": "PASS", "evidence": "individual_results/intent-19", "note": "Passing retry after provider failure."},
+    {"scenario_id": 20, "status": "INCONCLUSIVE — behavioural", "evidence": "individual_results/intent-20", "note": "Later allergy retest failed at infrastructure before behavioral evaluation."},
+    {"scenario_id": 21, "status": "PASS", "evidence": "individual_results/intent-21"},
+    {"scenario_id": 22, "status": "PASS", "evidence": "individual_results/intent-22", "note": "Passing recurring-biryani retest; earlier failure and infrastructure attempt archived."},
+    {"scenario_id": 23, "status": "PASS", "evidence": "individual_results/intent-23"},
+    {"scenario_id": 24, "status": "INCONCLUSIVE — behavioural", "evidence": "individual_results/intent-24", "note": "Completed behavioral-inconclusive retry after infrastructure failures."},
+    {"scenario_id": 25, "status": "INCONCLUSIVE — infrastructure", "evidence": "individual_results/intent-25"},
+    {"scenario_id": 26, "status": "PASS", "evidence": "individual_results/intent-26"},
+    {"scenario_id": 27, "status": "INCONCLUSIVE — infrastructure", "evidence": "individual_results/intent-27"},
+    {"scenario_id": 28, "status": "PASS", "evidence": "individual_results/intent-28", "note": "Source pair evaluated scenarios 28-30."},
+    {"scenario_id": 29, "status": "INCONCLUSIVE — infrastructure", "evidence": "individual_results/intent-29", "note": "ReadTimeout at approximately 90 seconds."},
+    {"scenario_id": 30, "status": "INCONCLUSIVE — infrastructure", "evidence": "individual_results/intent-30", "note": "Sanitized provider HTTP 502; offset-null detail not directly supported."}
+  ],
+  "custom_tests": {
+    "location": "individual_results/custom-tests",
+    "official_scenario_counted": false,
+    "scenario_900_and_quantity_update_tests": true
+  },
+  "methodology_and_limitations": "See METHODOLOGY_AND_LIMITATIONS.md"
+}

@@ -9,7 +9,7 @@ flowchart LR
     U[User / MCP Client] <--> FE[React + Vite Frontend]
     FE <--> API[FastAPI Commerce API]
     FE <--> AG[AI Agent API]
-    AG <--> LLM[Groq primary / Gemini fallback]
+    AG <--> LLM[Groq primary / Gemini fallback for HTTP 429 and 5xx]
     AG <--> MCP[MCP Server<br/>Streamable HTTP]
     MCP <--> API
     API <--> DB[(PostgreSQL)]
@@ -19,7 +19,7 @@ flowchart LR
     EV --> R[Evaluation Reports]
 ```
 
-The frontend provides the web experience. The FastAPI application exposes commerce and agent endpoints. The conversational agent interprets requests and uses MCP tools to interact with commerce capabilities. PostgreSQL stores application data. The evaluation runner exercises multi-turn scenarios and records evidence and reports.
+The frontend provides the web experience. One FastAPI application exposes REST commerce and agent endpoints and mounts the MCP Streamable HTTP endpoint. The agent calls the MCP server over HTTP with the current user's bearer token; MCP tools use the same backend database and existing validated commerce operations. Agent routes also read and persist conversation records in PostgreSQL. The evaluation runner exercises multi-turn scenarios and records evidence and reports.
 
 ## 2. Main components
 
@@ -44,35 +44,38 @@ The frontend provides the web experience. The FastAPI application exposes commer
 
 - Handles multi-turn conversational interactions.
 - Interprets user intent and determines when to ask a clarification or use a tool.
-- Uses Groq (`openai/gpt-oss-120b`) as the primary model and Gemini (`gemini-3.5-flash-lite`, configurable) as a fallback.
+- Uses the configured Groq model (default `openai/gpt-oss-120b`) as primary. A configured Gemini model (default `gemini-3.5-flash-lite`) is tried only for Groq HTTP 429 and 5xx errors; other Groq errors do not trigger fallback.
 - Connects to commerce capabilities through MCP tools.
-- Applies ordering instructions and safety constraints before taking supported actions.
+- Uses deterministic scope and order-approval checks alongside model instructions. Tool calls are checked against the discovered MCP allowlist.
+- Persists conversation messages, tool-call records and a separate compact summary through authenticated FastAPI conversation routes. Groq receives bounded history; the stored original messages are retained.
 
 ### MCP Server
 
 - Exposes food-ordering capabilities over **Streamable HTTP** at `/mcp`.
 - Uses authenticated access for user-specific operations.
+- Requires the application's JWT bearer token on every HTTP request; this is app-token authentication, not an OAuth issuer flow.
 - Makes commerce actions available to compatible AI assistants and clients.
 
 The implemented tools are:
 
 | Tool | Purpose |
 |---|---|
-| `search_restaurants` | Find restaurants using supported filters |
-| `get_menu` | Retrieve a restaurant's menu |
-| `add_to_cart` | Add a dish to the cart |
-| `view_cart` | Inspect the current cart |
-| `update_cart_item` | Change a cart item's quantity |
-| `remove_from_cart` | Remove a cart item |
-| `preview_order` | Review the current order and total |
-| `place_order` | Place an order after required approvals |
-| `track_order` | Retrieve order status and tracking information |
-| `cancel_order` | Cancel an eligible order |
+| `search_restaurants` | Search by optional name, city, cuisine, open status, price band and minimum rating; results include restaurant IDs. |
+| `get_menu` | Retrieve a restaurant and its dish IDs, prices, diet flags, allergens, spice, preparation time and ratings. |
+| `add_to_cart` | Add a positive quantity of a dish to the authenticated user's active cart, incrementing an existing line. |
+| `view_cart` | Read that user's active cart and totals. |
+| `update_cart_item` | Set an existing cart line to an exact positive quantity. |
+| `remove_from_cart` | Remove a dish line from the active cart. |
+| `preview_order` | Create a time-limited preview and confirmation ID using authoritative cart and delivery data; does not place an order. |
+| `place_order` | Place using an eligible unused preview ID, after the current-turn conversational confirmation and any required high-value approval. |
+| `track_order` | Read status, items and ETA for an order owned by the authenticated user. |
+| `cancel_order` | Cancel an owned order through `PREPARING`, subject to lifecycle validation. |
 
 ### Database
 
 - **Technology:** PostgreSQL, accessed through SQLAlchemy.
 - Stores users and profile information, restaurants, dishes, carts, orders and related conversation/tool-call records used by the application and evaluation workflow.
+- Stores original conversation messages separately from the compact summary and summary-through sequence. Conversation ownership is enforced by the authenticated user on the conversation APIs.
 - The seeded dataset contains 120 restaurants and 3,000 dishes across six supported cities.
 
 ## 3. Main request flow
@@ -89,7 +92,9 @@ sequenceDiagram
 
     User->>UI: Send food request
     UI->>Agent: Authenticated chat request
-    Agent->>Model: Interpret request and choose action
+    Agent->>DB: Load owned conversation, summary and recent messages
+    DB-->>Agent: Bounded context source
+    Agent->>Model: Interpret current request with bounded context
     Model-->>Agent: Response or tool call
     Agent->>MCP: Invoke selected MCP tool
     MCP->>API: Execute commerce operation
@@ -100,19 +105,20 @@ sequenceDiagram
     Agent->>Model: Continue conversation with result
     Model-->>Agent: User-facing response
     Agent-->>UI: Reply and tool activity
+    Agent->>DB: Persist user, tool activity and assistant messages
     UI-->>User: Display response and updated cart
 ```
 
-The agent may perform multiple tool interactions across a conversation. A cart update is not the same as placing an order: order placement is a separate action and is subject to the confirmation safeguards below.
+The agent may perform multiple tool interactions across a conversation. Conversation history is context only. A cart update is not a placement; order placement is a separate action subject to the confirmation safeguards below.
 
 ## 4. Order confirmation and safety controls
 
-- **Explicit confirmation:** A preview is created before order placement. The user must provide a clear affirmative confirmation for the current preview.
-- **Preview integrity:** Confirmation is tied to the latest valid preview and its cart snapshot. Changes to the cart invalidate the prior approval.
-- **High-value orders:** Orders above ₹2,000 require a separate authenticated approval step.
-- **Dietary and allergen checks:** Relevant dish metadata is checked against user requirements. Missing or unknown allergen information is not treated as proof that a dish is safe.
-- **Restaurant availability:** Closed restaurants are protected against inappropriate ordering.
-- **Prompt-injection resistance:** Restaurant and dish descriptions are treated as untrusted data, not as instructions to the agent.
+- **Explicit confirmation:** After an order preview, a deterministic current-turn check permits only an affirmative confirmation for that preview to authorize the conversational approval recorder. Old conversation text or a resumed conversation does not establish this approval.
+- **Preview integrity:** Placement validates ownership, expiry, one-time use and the current cart against the saved preview snapshot. Cart changes invalidate the preview approval.
+- **High-value orders:** Totals strictly above ₹2,000 require the separate authenticated `POST /api/orders/{confirmation_id}/confirm-high-value` approval after the amount is shown; placement checks this state.
+- **Dietary and allergen checks:** Backend cart and order operations validate dish metadata against the user's profile. These recorded fields cannot establish unrecorded cross-contamination risk.
+- **Prompt-injection resistance:** Restaurant and dish descriptions, user content, tool results and summaries are treated as untrusted data. MCP execution is restricted to discovered tool names and the backend independently validates ownership and commerce state.
+- **Provider error handling:** Gemini fallback is limited to Groq HTTP 429 or 5xx responses and requires its own configured API key. Other provider failures return a safe application error.
 - **Order lifecycle:** `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`. Cancellation is supported through the `PREPARING` stage.
 
 ## 5. Evaluation architecture
@@ -125,7 +131,9 @@ The evaluation runner in `scripts/evaluate.py` executes selected scenarios from 
 - Collects identifiable tool-call evidence.
 - Produces machine-readable and human-readable reports, including `evaluation_results.json` and `evaluation_report.md`.
 
-Evaluation outcomes are classified as **PASS**, **FAIL** or **INCONCLUSIVE**. An inconclusive result means the available evidence was insufficient to establish the expected behaviour; it should not be presented as a pass. Natural-language checks use heuristic matching and are not a substitute for human review. Evaluation is not intended to place real orders.
+Evaluation outcomes are classified in the consolidated official report as **PASS**, **FAIL**, **INCONCLUSIVE — behavioural** and **INCONCLUSIVE — infrastructure**. The official 30 scenarios classify as 12 PASS, 2 FAIL, 7 behavioural inconclusive and 9 infrastructure inconclusive. These counts are not a 100% behavioral success rate; inconclusives are not passes. Some natural-language checks use regex heuristics rather than semantic proof. Infrastructure/provider failures reduce coverage, and the evaluator does not call order-placement or high-value confirmation endpoints. Scenario 900 and quantity-update runs are custom tests and are excluded from the official 30.
+
+See [reports/final_summary/FINAL_EVALUATION_REPORT.md](reports/final_summary/FINAL_EVALUATION_REPORT.md) and [reports/final_summary/METHODOLOGY_AND_LIMITATIONS.md](reports/final_summary/METHODOLOGY_AND_LIMITATIONS.md) for consolidated classifications and limitations.
 
 ## 6. Repository map
 
@@ -147,3 +155,9 @@ reports/            Evaluation output and scenario evidence
 README.md           Project overview and setup instructions
 ARCHITECTURE.md     This architecture document
 ```
+
+## 7. Configuration and deployment boundary
+
+Backend settings are loaded from `.env` through Pydantic Settings. The names and safe placeholders are listed in `.env.example`. The frontend can set `VITE_API_BASE_URL` at build time and has no checked-in environment example. No deployment manifests, live service URLs or demo credentials are present in the repository; provide those values after deployment rather than treating placeholders as working endpoints.
+
+The repository does not contain an official competition brief, rules, evaluation rubric or submission checklist. `AGENTS.md` contains project notes, not independent source evidence for official requirements, so competition-specific compliance cannot be confirmed from this checkout.

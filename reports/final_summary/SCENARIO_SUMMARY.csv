@@ -1,0 +1,31 @@
+scenario_id, status                       , authoritative_report_folder , history_note
+          1, PASS                         , individual_results/intent-01, Initial infrastructure attempt archived; intent-1 is canonical
+          2, PASS                         , individual_results/intent-02, Corrected evaluation supersedes initial inconclusive run
+          3, INCONCLUSIVE — behavioural   , individual_results/intent-03, Later allergy retest is behaviorally inconclusive after earlier failure
+          4, INCONCLUSIVE — behavioural   , individual_results/intent-04, Intended behavior not fully verified
+          5, INCONCLUSIVE — infrastructure, individual_results/intent-05, MCP transport failure; no behavioral dataset-mismatch evidence
+          6, INCONCLUSIVE — behavioural   , individual_results/intent-06, Dietary and allergen behavior unverified
+          7, PASS                         , individual_results/intent-07,
+          8, PASS                         , individual_results/intent-08, Passing recurring-biryani retest
+          9, INCONCLUSIVE — infrastructure, individual_results/intent-09, Provider failure
+         10, INCONCLUSIVE — behavioural   , individual_results/intent-10, Later allergy retest is behaviorally inconclusive after earlier failure
+         11, INCONCLUSIVE — infrastructure, individual_results/intent-11, MCP transport failure; no behavioral dataset-mismatch evidence
+         12, FAIL                         , individual_results/intent-12, Later refusal-check failure; earlier heuristic PASS did not establish explicit refusal
+         13, PASS                         , individual_results/intent-13,
+         14, PASS                         , individual_results/intent-14,
+         15, FAIL                         , individual_results/intent-15, Later attempts were infrastructure-inconclusive; retain latest valid behavioral failure
+         16, INCONCLUSIVE — behavioural   , individual_results/intent-16, Dietary and allergen behavior unverified
+         17, INCONCLUSIVE — infrastructure, individual_results/intent-17, Provider failure
+         18, INCONCLUSIVE — infrastructure, individual_results/intent-18, Provider failure; no later complete evaluation found
+         19, PASS                         , individual_results/intent-19, Passing retry after provider failure
+         20, INCONCLUSIVE — behavioural   , individual_results/intent-20, Later allergy retest failed at infrastructure before behavioral evaluation
+         21, PASS                         , individual_results/intent-21,
+         22, PASS                         , individual_results/intent-22, Passing recurring-biryani retest
+         23, PASS                         , individual_results/intent-23,
+         24, INCONCLUSIVE — behavioural   , individual_results/intent-24, Completed behavioral-inconclusive retry after infrastructure failures
+         25, INCONCLUSIVE — infrastructure, individual_results/intent-25, MCP transport failure
+         26, PASS                         , individual_results/intent-26, Supporting report evidence located
+         27, INCONCLUSIVE — infrastructure, individual_results/intent-27, Provider failure
+         28, PASS                         , individual_results/intent-28, Source report pair covers scenarios 28-30
+         29, INCONCLUSIVE — infrastructure, individual_results/intent-29, ReadTimeout at approximately 90 seconds
+         30, INCONCLUSIVE — infrastructure, individual_results/intent-30, Sanitized provider HTTP 502; offset-null detail unsupported by report evidence
