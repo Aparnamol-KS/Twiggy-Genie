@@ -137,6 +137,7 @@ SCOPE_PREDEFINED_REPLIES = {
 _EXPLICIT_ORDER_CONFIRMATION = re.compile(
     r"^(?:"
     r"yes|"
+    r"i\s+confirm|"
     r"yes\s*,?\s*i\s+confirm(?:\s+this)?\s+order|"
     r"yes\s*,?\s*confirm\s+(?:my|this|the)\s+order|"
     r"yes\s*,?\s*place\s+the\s+order(?:\s+now)?|"
