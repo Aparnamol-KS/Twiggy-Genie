@@ -762,11 +762,19 @@ async def _run_gemini(
                     tool_result = json.dumps({"error": "Requested MCP tool is not available"})
                 elif (tool_name, json.dumps(arguments, sort_keys=True)) in completed_side_effects:
                     tool_result = completed_side_effects[(tool_name, json.dumps(arguments, sort_keys=True))]
-                elif tool_name == "place_order" and not _authorize_place_order(
-                    arguments, eligible_confirmation_id, current_turn_confirmed, approval_recorder
-                ):
-                    tool_result = json.dumps({"error": "Explicit confirmation after the current order preview is required"})
                 else:
+                    guarded_reply = _confirmation_turn_guard(
+                        tool_name, eligible_confirmation_id, current_turn_confirmed
+                    )
+                    if guarded_reply is not None:
+                        return guarded_reply
+                    if tool_name == "place_order":
+                        if eligible_confirmation_id is not None:
+                            arguments["confirmation_id"] = str(eligible_confirmation_id)
+                        if not _authorize_place_order(
+                            arguments, eligible_confirmation_id, current_turn_confirmed, approval_recorder
+                        ):
+                            return _rejected_placement_reply(eligible_confirmation_id)
                     action_key = (tool_name, json.dumps(arguments, sort_keys=True))
                     try:
                         result = await mcp_client.call_tool(tool_name, arguments)
@@ -776,6 +784,10 @@ async def _run_gemini(
                         tool_result = json.dumps({"error": "MCP tool call failed"})
                     if tool_name in {"add_to_cart", "update_cart_item", "remove_from_cart", "place_order", "cancel_order"}:
                         completed_side_effects[action_key] = tool_result
+                if tool_name == "place_order" and _tool_result_is_error(tool_result):
+                    if activity is not None:
+                        activity.append({"role": "tool", "content": tool_result, "tool_call_id": call_id, "tool_name": tool_name, "tool_result_metadata": {"is_error": True}})
+                    return _rejected_placement_reply(eligible_confirmation_id, backend_rejected=True)
                 if activity is not None:
                     activity.append({"role": "tool", "content": tool_result, "tool_call_id": call_id, "tool_name": tool_name, "tool_result_metadata": {"is_error": _tool_result_is_error(tool_result)}})
                 if (
@@ -829,6 +841,25 @@ def _authorize_place_order(
     except (TypeError, ValueError, AttributeError):
         return False
     return requested_id == eligible_confirmation_id and bool(approval_recorder(requested_id))
+
+
+def _confirmation_turn_guard(
+    tool_name: str, eligible_confirmation_id: UUID | None, current_turn_confirmed: bool,
+) -> str | None:
+    """Keep a confirmed turn on its captured preview and stop unsafe retries."""
+    if tool_name == "place_order" and eligible_confirmation_id is None:
+        return "Please ask me to preview your current cart first. I need a fresh preview before I can place an order."
+    if tool_name == "preview_order" and current_turn_confirmed and eligible_confirmation_id is not None:
+        return "I already have your current order preview. Please confirm that preview or ask me to create a fresh one."
+    return None
+
+
+def _rejected_placement_reply(eligible_confirmation_id: UUID | None, *, backend_rejected: bool = False) -> str:
+    if eligible_confirmation_id is None:
+        return "Please ask me to preview your current cart first. I need a fresh preview before I can place an order."
+    if backend_rejected:
+        return "The order was rejected during final validation. Please review the latest preview and complete any additional approval it requests before retrying."
+    return "I couldn't place the order because the preview is expired, used, or no longer matches your cart. Please request a fresh preview."
 
 
 def _completed_cart_operation_reply(tool_name: str, arguments: dict[str, Any], result_text: str) -> str | None:
@@ -1061,6 +1092,8 @@ async def send_message_with_tools(message: str, bearer_token: str, history: list
         {"role": "user", "content": message},
     ]
     current_turn_confirmed = _is_explicit_order_confirmation(message)
+    if current_turn_confirmed and eligible_confirmation_id is None:
+        return _rejected_placement_reply(None)
 
     try:
         async with httpx2.AsyncClient(
@@ -1166,11 +1199,19 @@ async def send_message_with_tools(message: str, bearer_token: str, history: list
                         else:
                             if tool_name not in allowed_tool_names:
                                 tool_result = json.dumps({"error": "Requested MCP tool is not available"})
-                            elif tool_name == "place_order" and not _authorize_place_order(
-                                arguments, eligible_confirmation_id, current_turn_confirmed, approval_recorder
-                            ):
-                                tool_result = json.dumps({"error": "Explicit confirmation after the current order preview is required"})
                             else:
+                                guarded_reply = _confirmation_turn_guard(
+                                    tool_name, eligible_confirmation_id, current_turn_confirmed
+                                )
+                                if guarded_reply is not None:
+                                    return guarded_reply
+                                if tool_name == "place_order":
+                                    if eligible_confirmation_id is not None:
+                                        arguments["confirmation_id"] = str(eligible_confirmation_id)
+                                    if not _authorize_place_order(
+                                        arguments, eligible_confirmation_id, current_turn_confirmed, approval_recorder
+                                    ):
+                                        return _rejected_placement_reply(eligible_confirmation_id)
                                 cache_arguments = arguments
                                 if tool_name == "search_restaurants":
                                     cache_arguments = {
@@ -1193,6 +1234,10 @@ async def send_message_with_tools(message: str, bearer_token: str, history: list
                                         # Return a tool error to Groq without exposing transport or server details.
                                         _log_mcp_failure("tool_call", error, request_id, tool_name=tool_name, sensitive_values=request_sensitive_values + _string_values(messages) + _string_values(arguments))
                                         tool_result = json.dumps({"error": "MCP tool call failed"})
+                        if tool_name == "place_order" and _tool_result_is_error(tool_result):
+                            if activity is not None:
+                                activity.append({"role": "tool", "content": tool_result, "tool_call_id": tool_call.id, "tool_name": tool_name, "tool_result_metadata": {"is_error": True}})
+                            return _rejected_placement_reply(eligible_confirmation_id, backend_rejected=True)
                         provider_result = compact_tool_result(tool_name, tool_result)
                         messages.append(
                             {

@@ -1,6 +1,9 @@
 import json
 import logging
+import sys
+from types import ModuleType
 from types import SimpleNamespace
+from uuid import UUID
 
 import anyio
 import httpx
@@ -1110,7 +1113,7 @@ def test_place_order_tool_is_blocked_without_unambiguous_current_turn_approval(m
 
     from uuid import UUID
     reply = anyio.run(run)
-    assert reply == "Please confirm clearly."
+    assert "fresh preview" in reply.lower()
     assert invoked == []
     assert recorded == []
 
@@ -1134,11 +1137,11 @@ def test_clear_current_turn_confirmation_records_approval_for_exact_preview(monk
     assert recorded == [UUID(preview_id)]
 
 
-def test_place_order_requires_exact_eligible_confirmation_id(monkeypatch):
+def test_model_confirmation_id_is_replaced_with_exact_eligible_confirmation_id(monkeypatch):
     stale_id = "0880bb16-3e84-4452-b595-4f9a8a08cb8f"
     requested_id = "1880bb16-3e84-4452-b595-4f9a8a08cb8f"
     call = FakeAssistantMessage(tool_calls=[_tool_call("place-call", "place_order", json.dumps({"confirmation_id": requested_id}))])
-    invoked = _provider_harness(monkeypatch, [call, FakeAssistantMessage(content="Please review the latest preview.")], tool_name="place_order")
+    invoked = _provider_harness(monkeypatch, [call, FakeAssistantMessage(content="Order placed.")], tool_name="place_order")
     recorded = []
 
     async def run():
@@ -1148,9 +1151,126 @@ def test_place_order_requires_exact_eligible_confirmation_id(monkeypatch):
         )
 
     from uuid import UUID
-    anyio.run(run)
+    assert anyio.run(run) == "Order placed."
+    assert invoked == [("place_order", {"confirmation_id": stale_id})]
+    assert recorded == [UUID(stale_id)]
+
+
+@pytest.mark.parametrize("message", ["Yes", "I confirm"])
+def test_confirmation_turn_does_not_run_preview_order(monkeypatch, message):
+    preview_id = "0880bb16-3e84-4452-b595-4f9a8a08cb8f"
+    call = FakeAssistantMessage(tool_calls=[_tool_call("preview-call", "preview_order", "{}")])
+    invoked = _provider_harness(monkeypatch, [call], tool_name="preview_order")
+    async def run():
+        return await agent.send_message_with_tools(
+            message, "jwt", eligible_confirmation_id=UUID(preview_id),
+            approval_recorder=lambda _confirmation_id: True,
+        )
+    reply = anyio.run(run)
+    assert "already have" in reply.lower()
     assert invoked == []
-    assert recorded == []
+
+
+def test_explicit_confirmation_without_preview_asks_for_fresh_preview(monkeypatch):
+    invoked = _provider_harness(monkeypatch, [], tool_name="place_order")
+    reply = anyio.run(agent.send_message_with_tools, "Yes", "jwt")
+    assert "fresh preview" in reply.lower()
+    assert invoked == []
+
+
+@pytest.mark.parametrize("failure", ["expired", "consumed", "changed_cart"])
+def test_invalid_preview_rejection_stops_placement_without_retry_loop(monkeypatch, failure):
+    preview_id = "0880bb16-3e84-4452-b595-4f9a8a08cb8f"
+    call = FakeAssistantMessage(tool_calls=[_tool_call("place-call", "place_order", "{}")])
+    invoked = _provider_harness(
+        monkeypatch,
+        [call, FakeAssistantMessage(tool_calls=[_tool_call("retry", "place_order", "{}")])],
+        tool_name="place_order",
+    )
+    recorded = []
+    async def run():
+        return await agent.send_message_with_tools(
+            "Yes", "jwt", eligible_confirmation_id=UUID(preview_id),
+            approval_recorder=lambda confirmation_id: recorded.append((failure, confirmation_id)) and False,
+        )
+    reply = anyio.run(run)
+    assert "fresh preview" in reply.lower()
+    assert invoked == []
+    assert recorded == [(failure, UUID(preview_id))]
+
+
+@pytest.mark.parametrize("tool_name", ["preview_order", "place_order"])
+def test_gemini_confirmation_dispatch_uses_same_preview_guards(monkeypatch, tool_name):
+    preview_id = "0880bb16-3e84-4452-b595-4f9a8a08cb8f"
+    model_arguments = {"confirmation_id": "1880bb16-3e84-4452-b595-4f9a8a08cb8f"}
+    invoked = []
+
+    class FakePart:
+        def __init__(self, **kwargs): self.__dict__.update(kwargs)
+        @classmethod
+        def from_text(cls, *, text): return cls(text=text)
+        @classmethod
+        def from_function_response(cls, **kwargs): return cls(function_response=SimpleNamespace(**kwargs))
+
+    class FakeContent:
+        def __init__(self, role, parts): self.role, self.parts = role, parts
+
+    fake_types = SimpleNamespace(
+        Part=FakePart,
+        Content=FakeContent,
+        Tool=lambda **kwargs: kwargs,
+        GenerateContentConfig=lambda **kwargs: SimpleNamespace(**kwargs),
+    )
+    fake_genai = ModuleType("google.genai")
+
+    class FakeModels:
+        def __init__(self): self.calls = 0
+        async def generate_content(self, **_kwargs):
+            self.calls += 1
+            if self.calls > 1:
+                return SimpleNamespace(candidates=[SimpleNamespace(content=FakeContent("model", [FakePart(text="Order placed.")]))])
+            call = SimpleNamespace(name=tool_name, args=model_arguments, id="gemini-order")
+            content = FakeContent("model", [SimpleNamespace(function_call=call)])
+            return SimpleNamespace(candidates=[SimpleNamespace(content=content)])
+
+    class FakeClient:
+        def __init__(self, *, api_key):
+            assert api_key == "test-gemini-key"
+            self.aio = SimpleNamespace(models=FakeModels(), aclose=self.close)
+        async def close(self): pass
+
+    fake_genai.Client = FakeClient
+    fake_genai.types = fake_types
+    fake_google = ModuleType("google")
+    fake_google.genai = fake_genai
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
+    monkeypatch.setattr(settings, "gemini_api_key", "test-gemini-key")
+    monkeypatch.setattr(settings, "gemini_model", "test-gemini")
+
+    class FakeMCP:
+        async def call_tool(self, name, arguments):
+            invoked.append((name, arguments))
+            return SimpleNamespace(structured_content={"order_id": "O123"}, content=[], is_error=False)
+
+    messages = [{"role": "system", "content": "Order rules."}, {"role": "user", "content": "Yes"}]
+    async def run():
+        return await agent._run_gemini(
+            messages,
+                [
+                    SimpleNamespace(name="preview_order", description="", input_schema={}),
+                    SimpleNamespace(name="place_order", description="", input_schema={}),
+                ],
+                {"preview_order", "place_order"}, FakeMCP(), None,
+            eligible_confirmation_id=UUID(preview_id), approval_recorder=lambda _confirmation_id: True,
+            current_turn_confirmed=True,
+        )
+    reply = anyio.run(run)
+    if tool_name == "preview_order":
+        assert "already have" in reply.lower()
+        assert invoked == []
+    else:
+        assert invoked == [("place_order", {"confirmation_id": preview_id})]
 
 
 class _StatusError(agent.APIError):
