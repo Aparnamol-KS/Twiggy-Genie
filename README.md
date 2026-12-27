@@ -127,6 +127,42 @@ For orders above ₹2,000, the authenticated user must also approve the high-val
 
 This prevents the agent from treating an ordinary request to explore or add items as permission to place an order.
 
+### Delivery ETA Calculation
+
+Twiggy Genie estimates delivery time using two main factors: food preparation time and delivery travel time.
+
+**1. Geographical Coordinate Integration**
+
+- Added latitude and longitude coordinates to the restaurant dataset for restaurants across six supported cities: Bengaluru, Chennai, Delhi, Hyderabad, Mumbai, and Pune.
+- Used customer delivery coordinates to identify the delivery destination.
+- Evaluator users are assigned predefined demo delivery coordinates based on their selected city.
+
+**2. Food Preparation Time**
+
+The system considers the preparation times of the dishes in an order and uses the longest preparation time for each restaurant.
+
+**3. Distance Calculation**
+
+The Haversine formula is used to calculate the geographical distance between the restaurant and the customer's delivery location using their latitude and longitude coordinates.
+
+**4. Travel-Time Estimation**
+
+An assumed average delivery speed of 25 km/h is used to estimate travel time. This value is configurable through `ETA_AVERAGE_SPEED_KMH`.
+
+The travel time is calculated using:
+
+```text
+Travel Time (minutes) = (Distance in km / 25) * 60
+```
+
+The result is rounded up to the next whole minute. A minimum travel-time estimate of 5 minutes is applied.
+
+**5. Final ETA**
+
+The preparation time and estimated travel time are combined to generate the delivery ETA. The calculated estimate is stored with the order. If the required coordinates are unavailable, the ETA is marked as unavailable instead of generating an unsupported estimate.
+
+**Design consideration:** The ETA is a distance-and-preparation-based estimate for the demo environment. It does not account for live traffic conditions, real-time driver locations, or actual delivery partner data.
+
 ## 6. Safety and Guardrails
 
 Safety checks are implemented across the commerce API and MCP operations.
