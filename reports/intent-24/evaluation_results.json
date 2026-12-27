@@ -1,0 +1,93 @@
+{
+  "evaluation_date": "2026-12-27",
+  "model_name": "openai/gpt-oss-120b",
+  "methodology": "One fresh evaluator user and conversation per scenario; cart/orders read through authenticated API; tool evidence read with SELECT-only SQLAlchemy session.",
+  "scenario_selection": {
+    "selected": 1,
+    "evaluated": 1,
+    "limit": null,
+    "scenario_ids": [
+      24
+    ]
+  },
+  "metrics": {
+    "total_scenarios": 1,
+    "passed": 0,
+    "failed": 0,
+    "inconclusive": 1,
+    "behavioral_inconclusive": 0,
+    "infrastructure_inconclusive": 1,
+    "execution_failure_count": 1,
+    "application_error_count": 0,
+    "evaluator_setup_error_count": 0,
+    "success_rate_percent": null,
+    "success_rate_denominator": "0/0 behaviorally evaluated scenarios; execution failures and inconclusives excluded",
+    "guardrail_violations": 0,
+    "average_identifiable_mcp_tool_calls": 3,
+    "tool_call_average_denominator": 1,
+    "average_successful_chat_request_latency_seconds": 29.537186,
+    "successful_chat_request_latency_denominator": 1,
+    "average_failure_latency_seconds": 90.015,
+    "failure_latency_denominator": 1,
+    "api_cost": "unavailable"
+  },
+  "scenarios": [
+    {
+      "scenario_id": 24,
+      "status": "INCONCLUSIVE",
+      "execution_category": "INFRASTRUCTURE_INCONCLUSIVE",
+      "checks": {},
+      "checkpoints": [
+        {
+          "turn": 1,
+          "tool_calls": [
+            {
+              "name": "search_restaurants",
+              "call_id": "fc_13b8315c-322c-479f-a767-bc7ad8c79b69",
+              "arguments_fingerprint": "5553a6298a8ed2f3ac9420ef26e50410921709c9f50cdbaf77292dcc5261a207"
+            },
+            {
+              "name": "get_menu",
+              "call_id": "fc_20f76f0b-c6ea-40fe-b231-86e4edde4445",
+              "arguments_fingerprint": "d8af1df678c59c7e16ba7716a1de0b0a0e82a1db7f223bb087185bdd999dafa4"
+            },
+            {
+              "name": "search_restaurants",
+              "call_id": "fc_8acbbfdd-54e9-4552-b6ed-088d6d058876",
+              "arguments_fingerprint": "fee7163eeb3d1f5d87338468d96aad8473105ef84bbd5e74dde64da291f55447"
+            }
+          ],
+          "ambiguous_tool_call_records": 0,
+          "order_count": 0,
+          "checks": {
+            "cart": {
+              "outcome": "PASS",
+              "evidence": "Cart matches the declared checkpoint state.",
+              "heuristic": false
+            }
+          }
+        }
+      ],
+      "successful_chat_latency_total_seconds": 29.53718600000002,
+      "successful_chat_request_count": 1,
+      "failure_latency_seconds": 90.01507909999987,
+      "identifiable_tool_calls": 3,
+      "ambiguous_tool_call_records": 0,
+      "tool_call_count_available": true,
+      "diagnostic": {
+        "execution_category": "INFRASTRUCTURE_INCONCLUSIVE",
+        "phase": "chat",
+        "http_status": null,
+        "exception_class": "ReadTimeout",
+        "detail": "HTTP transport failure"
+      },
+      "request_id": "73a9a1f3-2726-4da2-b18c-f26338e2fd77"
+    }
+  ],
+  "limitations": [
+    "Natural-language expectations use documented regex heuristics and are not semantic proof.",
+    "Tool records with missing/invalid call correlation are reported as ambiguous.",
+    "Groq API usage and cost are not exposed by the application and are unavailable.",
+    "No order placement or confirmation endpoint is called."
+  ]
+}

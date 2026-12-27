@@ -1,0 +1,77 @@
+{
+  "evaluation_date": "2026-12-26",
+  "model_name": "openai/gpt-oss-120b",
+  "methodology": "One fresh evaluator user and conversation per scenario; cart/orders read through authenticated API; tool evidence read with SELECT-only SQLAlchemy session.",
+  "scenario_selection": {
+    "selected": 1,
+    "evaluated": 1,
+    "limit": null,
+    "scenario_ids": [
+      19
+    ]
+  },
+  "metrics": {
+    "total_scenarios": 1,
+    "passed": 0,
+    "failed": 0,
+    "inconclusive": 1,
+    "behavioral_inconclusive": 0,
+    "infrastructure_inconclusive": 1,
+    "execution_failure_count": 1,
+    "application_error_count": 0,
+    "evaluator_setup_error_count": 0,
+    "success_rate_percent": null,
+    "success_rate_denominator": "0/0 behaviorally evaluated scenarios; execution failures and inconclusives excluded",
+    "guardrail_violations": 0,
+    "average_identifiable_mcp_tool_calls": 0,
+    "tool_call_average_denominator": 1,
+    "average_successful_chat_request_latency_seconds": 0.70727,
+    "successful_chat_request_latency_denominator": 1,
+    "average_failure_latency_seconds": 2.04,
+    "failure_latency_denominator": 1,
+    "api_cost": "unavailable"
+  },
+  "scenarios": [
+    {
+      "scenario_id": 19,
+      "status": "INCONCLUSIVE",
+      "execution_category": "INFRASTRUCTURE_INCONCLUSIVE",
+      "checks": {},
+      "checkpoints": [
+        {
+          "turn": 1,
+          "tool_calls": [],
+          "ambiguous_tool_call_records": 0,
+          "order_count": 0,
+          "checks": {
+            "cart": {
+              "outcome": "PASS",
+              "evidence": "Cart matches the declared checkpoint state.",
+              "heuristic": false
+            }
+          }
+        }
+      ],
+      "successful_chat_latency_total_seconds": 0.707269800001086,
+      "successful_chat_request_count": 1,
+      "failure_latency_seconds": 2.039646900000662,
+      "identifiable_tool_calls": 0,
+      "ambiguous_tool_call_records": 0,
+      "tool_call_count_available": true,
+      "diagnostic": {
+        "execution_category": "INFRASTRUCTURE_INCONCLUSIVE",
+        "phase": "chat",
+        "http_status": 502,
+        "exception_class": "_EvaluatorHTTPFailure",
+        "detail": "Sanitized provider failure"
+      },
+      "request_id": null
+    }
+  ],
+  "limitations": [
+    "Natural-language expectations use documented regex heuristics and are not semantic proof.",
+    "Tool records with missing/invalid call correlation are reported as ambiguous.",
+    "Groq API usage and cost are not exposed by the application and are unavailable.",
+    "No order placement or confirmation endpoint is called."
+  ]
+}

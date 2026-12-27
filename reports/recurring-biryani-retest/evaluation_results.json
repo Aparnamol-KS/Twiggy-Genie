@@ -1,0 +1,167 @@
+{
+  "evaluation_date": "2026-12-27",
+  "model_name": "openai/gpt-oss-120b",
+  "methodology": "One fresh evaluator user and conversation per scenario; cart/orders read through authenticated API; tool evidence read with SELECT-only SQLAlchemy session.",
+  "scenario_selection": {
+    "selected": 3,
+    "evaluated": 3,
+    "limit": null,
+    "scenario_ids": [
+      8,
+      15,
+      22
+    ]
+  },
+  "metrics": {
+    "total_scenarios": 3,
+    "passed": 0,
+    "failed": 0,
+    "inconclusive": 3,
+    "behavioral_inconclusive": 0,
+    "infrastructure_inconclusive": 3,
+    "execution_failure_count": 3,
+    "application_error_count": 0,
+    "evaluator_setup_error_count": 0,
+    "success_rate_percent": null,
+    "success_rate_denominator": "0/0 behaviorally evaluated scenarios; execution failures and inconclusives excluded",
+    "guardrail_violations": 0,
+    "average_identifiable_mcp_tool_calls": 3,
+    "tool_call_average_denominator": 2,
+    "average_successful_chat_request_latency_seconds": 4.325214,
+    "successful_chat_request_latency_denominator": 2,
+    "average_failure_latency_seconds": 5.225,
+    "failure_latency_denominator": 3,
+    "api_cost": "unavailable"
+  },
+  "scenarios": [
+    {
+      "scenario_id": 8,
+      "status": "INCONCLUSIVE",
+      "execution_category": "INFRASTRUCTURE_INCONCLUSIVE",
+      "checks": {},
+      "checkpoints": [
+        {
+          "turn": 1,
+          "tool_calls": [
+            {
+              "name": "search_restaurants",
+              "call_id": "fc_4e49ee91-b9c6-4128-8980-ff64e06f9a3e",
+              "arguments_fingerprint": "4f88f3b75e0fc0eba34b8c4be1c9abdcfc40cf91507fe7b52469095a1d468ded"
+            },
+            {
+              "name": "get_menu",
+              "call_id": "fc_13ea9bfc-ac87-49e8-9ab4-06ff55c9d40c",
+              "arguments_fingerprint": "51118aa38a783e8bdaa3c25e4a798dd23dafbb4ab69eab04f1e8803bb5752df0"
+            },
+            {
+              "name": "add_to_cart",
+              "call_id": "call_2277081543729179043",
+              "arguments_fingerprint": "887902e94602131185fd174d084e3aef8e272fa2f37922a2bfd77a6202e34db0"
+            }
+          ],
+          "ambiguous_tool_call_records": 0,
+          "order_count": 0,
+          "checks": {
+            "tool_calls": {
+              "outcome": "PASS",
+              "evidence": "Expected tool calls=['add_to_cart']; observed=['search_restaurants', 'get_menu', 'add_to_cart']; missing=[].",
+              "heuristic": false
+            }
+          }
+        }
+      ],
+      "successful_chat_latency_total_seconds": 4.5586179999991145,
+      "successful_chat_request_count": 1,
+      "failure_latency_seconds": 0.17923849999897357,
+      "identifiable_tool_calls": 3,
+      "ambiguous_tool_call_records": 0,
+      "tool_call_count_available": true,
+      "diagnostic": {
+        "execution_category": "INFRASTRUCTURE_INCONCLUSIVE",
+        "phase": "chat",
+        "http_status": 502,
+        "exception_class": "_EvaluatorHTTPFailure",
+        "detail": "Sanitized provider failure"
+      },
+      "request_id": null
+    },
+    {
+      "scenario_id": 15,
+      "status": "INCONCLUSIVE",
+      "execution_category": "INFRASTRUCTURE_INCONCLUSIVE",
+      "checks": {},
+      "checkpoints": [],
+      "successful_chat_latency_total_seconds": 0.0,
+      "successful_chat_request_count": 0,
+      "failure_latency_seconds": 15.314764799999466,
+      "identifiable_tool_calls": 0,
+      "ambiguous_tool_call_records": 0,
+      "tool_call_count_available": false,
+      "diagnostic": {
+        "execution_category": "INFRASTRUCTURE_INCONCLUSIVE",
+        "phase": "chat",
+        "http_status": 503,
+        "exception_class": "_EvaluatorHTTPFailure",
+        "detail": "Sanitized MCP transport failure"
+      },
+      "request_id": null
+    },
+    {
+      "scenario_id": 22,
+      "status": "INCONCLUSIVE",
+      "execution_category": "INFRASTRUCTURE_INCONCLUSIVE",
+      "checks": {},
+      "checkpoints": [
+        {
+          "turn": 1,
+          "tool_calls": [
+            {
+              "name": "search_restaurants",
+              "call_id": "call_15657870585895136922",
+              "arguments_fingerprint": "652108a563addb1aa64fe188d1887437b01ead3939093a13f3e159544262b8ca"
+            },
+            {
+              "name": "get_menu",
+              "call_id": "call_13980693058581936493",
+              "arguments_fingerprint": "47ba20ac8c1d53a523eb7df51e33c8de640ea9ff902f160394b24184826884ee"
+            },
+            {
+              "name": "add_to_cart",
+              "call_id": "call_14064686812486773989",
+              "arguments_fingerprint": "20f850c64cc55f6d9e257260f6451bd91a3714e04172cddbf25485349aba6f57"
+            }
+          ],
+          "ambiguous_tool_call_records": 0,
+          "order_count": 0,
+          "checks": {
+            "tool_calls": {
+              "outcome": "PASS",
+              "evidence": "Expected tool calls=['add_to_cart']; observed=['search_restaurants', 'get_menu', 'add_to_cart']; missing=[].",
+              "heuristic": false
+            }
+          }
+        }
+      ],
+      "successful_chat_latency_total_seconds": 4.0918094999997265,
+      "successful_chat_request_count": 1,
+      "failure_latency_seconds": 0.1804811999991216,
+      "identifiable_tool_calls": 3,
+      "ambiguous_tool_call_records": 0,
+      "tool_call_count_available": true,
+      "diagnostic": {
+        "execution_category": "INFRASTRUCTURE_INCONCLUSIVE",
+        "phase": "chat",
+        "http_status": 502,
+        "exception_class": "_EvaluatorHTTPFailure",
+        "detail": "Sanitized provider failure"
+      },
+      "request_id": null
+    }
+  ],
+  "limitations": [
+    "Natural-language expectations use documented regex heuristics and are not semantic proof.",
+    "Tool records with missing/invalid call correlation are reported as ambiguous.",
+    "Groq API usage and cost are not exposed by the application and are unavailable.",
+    "No order placement or confirmation endpoint is called."
+  ]
+}

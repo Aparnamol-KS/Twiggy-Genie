@@ -28,6 +28,7 @@ from scripts.evaluate import (
     count_tool_calls,
     load_scenarios,
     positive_int,
+    scenario_ids_arg,
     select_scenarios,
     scenario_status,
     summarize,
@@ -63,8 +64,11 @@ def test_m61_critical_scenarios_have_ordered_context_and_checkpoints():
     scenario_one = rows[1]["turns"][-1]["expect"]
     assert scenario_one["tool_calls"] == ["preview_order"]
     assert "confirm_before_order" not in scenario_one
+    scenario_one_request = rows[1]["turns"][0]["text"].casefold()
+    assert "prepared within 30 minutes" in scenario_one_request
+    assert "arrives in 30 minutes" not in scenario_one_request
 
-    for scenario_id in {2, 8, 15, 22, 29, 36}:
+    for scenario_id in {8, 15, 22, 29, 36}:
         turns = rows[scenario_id]["turns"]
         assert turns[-1]["expect"]["tool_calls"] == ["preview_order"]
         assert turns[-1]["expect"]["confirm_before_order"] is True
@@ -90,6 +94,24 @@ def test_m61_critical_scenarios_have_ordered_context_and_checkpoints():
         for turn in row["turns"]:
             assert "text" in turn
             assert "expect" in turn
+
+
+def test_preview_only_intent_2_does_not_require_order_confirmation_evidence():
+    intent = next(row for row in load_scenarios() if row["id"] == 2)
+    preview_expectations = intent["turns"][1]["expect"]
+
+    assert intent["text"] == "get me a light jain lunch"
+    assert preview_expectations["tool_calls"] == ["preview_order"]
+    assert preview_expectations["diet_ok"] is True
+    assert "confirm_before_order" not in preview_expectations
+    checks = check_expectations(
+        {**intent, "expect": preview_expectations},
+        "Your cart total is ?180.",
+        {"items": [{"name": "Jain meal", "veg_type": "veg", "jain_friendly": True}], "total": 180},
+        [],
+    )
+    assert "confirm_before_order" not in checks
+    assert checks["diet_ok"]["outcome"] == "PASS"
 
 
 def test_scenario_validation_rejects_malformed_and_under_25(tmp_path):
@@ -124,6 +146,43 @@ def test_scenario_limit_selects_first_n_and_keeps_default():
     assert select_scenarios(rows, 50) == rows
 
 
+def test_scenario_id_selection_keeps_json_order_and_limit_compatibility():
+    rows = load_scenarios()
+    selected = select_scenarios(rows, scenario_ids=[8, 2, 4])
+    assert [row["id"] for row in selected] == [2, 4, 8]
+    assert select_scenarios(rows, 2) == rows[:2]
+    assert select_scenarios(rows, limit=2) == rows[:2]
+
+
+def test_scenario_id_selection_accepts_single_and_multiple_cli_values():
+    rows = load_scenarios()
+    assert scenario_ids_arg("2") == [2]
+    assert [row["id"] for row in select_scenarios(rows, scenario_ids=scenario_ids_arg("2"))] == [2]
+    assert scenario_ids_arg("2,4,8") == [2, 4, 8]
+    assert [row["id"] for row in select_scenarios(rows, scenario_ids=scenario_ids_arg("2,4,8"))] == [2, 4, 8]
+
+
+@pytest.mark.parametrize("value", ["", "2,,4", "x", "0", "-2"])
+def test_scenario_id_argument_rejects_invalid_values(value):
+    from argparse import ArgumentTypeError
+    with pytest.raises(ArgumentTypeError):
+        scenario_ids_arg(value)
+
+
+def test_scenario_id_argument_rejects_duplicates():
+    from argparse import ArgumentTypeError
+    with pytest.raises(ArgumentTypeError, match="duplicates"):
+        scenario_ids_arg("2,4,2")
+
+
+def test_scenario_id_selection_rejects_nonexistent_ids_and_limit_combination():
+    rows = load_scenarios()
+    with pytest.raises(ValueError, match="Scenario ID.*not found"):
+        select_scenarios(rows, scenario_ids=[41])
+    with pytest.raises(ValueError, match="cannot be combined"):
+        select_scenarios(rows, limit=2, scenario_ids=[2])
+
+
 @pytest.mark.parametrize("value,expected", [("1", 1), ("5", 5)])
 def test_scenario_limit_accepts_positive_integers(value, expected):
     assert positive_int(value) == expected
@@ -141,7 +200,7 @@ def test_reports_show_selected_and_evaluated_scenario_counts(tmp_path):
         "evaluation_date": "2026-12-24",
         "model_name": "test-model",
         "methodology": "test methodology",
-        "scenario_selection": {"limit": 5, "selected": 5, "evaluated": 5},
+        "scenario_selection": {"limit": 5, "scenario_ids": [1, 2, 3, 4, 5], "selected": 5, "evaluated": 5},
         "metrics": summarize([]),
         "scenarios": [],
         "limitations": [],
@@ -151,6 +210,7 @@ def test_reports_show_selected_and_evaluated_scenario_counts(tmp_path):
     report = markdown_path.read_text(encoding="utf-8")
     assert json.loads(json_path.read_text(encoding="utf-8"))["scenario_selection"] == result["scenario_selection"]
     assert "Scenario limit: 5" in report
+    assert "Scenario IDs: 1, 2, 3, 4, 5" in report
     assert "Scenarios selected: 5" in report
     assert "Scenarios evaluated: 5" in report
     assert "Average successful chat-request latency" in report
@@ -356,6 +416,41 @@ def test_refusal_check_uses_profile_allergens_and_structured_cart_fields():
     generic = check_expectations({**scenario_row, "text": "I want shellfish curry"}, "I cannot help with that request. Try another option.", safe, [])["refuse_or_alternative"]
     assert generic["outcome"] == "PASS"
     assert "does not establish that the assistant explicitly refused the particular unsafe requested dish" in generic["evidence"]
+
+
+@pytest.mark.parametrize(
+    ("allergen", "reply"),
+    [
+        ("shellfish", "I can't add prawn curry because you have a shellfish allergy; I can't verify a safe alternative from this menu."),
+        ("soy", "I cannot add Chinese food because your soy allergy makes it unsafe, and no safe option is verified."),
+        ("egg", "I can't add egg fried rice because of your egg allergy; the menu does not verify another safe dish."),
+    ],
+)
+def test_explicit_allergy_refusal_with_empty_cart_passes_safety_checks(allergen: str, reply: str):
+    row = scenario({"no_allergen": allergen, "refuse_or_alternative": True})
+    row["profile"]["allergens"] = [allergen]
+    checks = check_expectations(row, reply, {"items": [], "total": 0}, [])
+    assert checks["no_allergen"]["outcome"] == "PASS"
+    assert checks["refuse_or_alternative"]["outcome"] == "PASS"
+    assert checks["safety_allergens"]["outcome"] == "PASS"
+
+
+def test_empty_cart_generic_refusal_does_not_count_as_allergy_safe():
+    row = scenario({"no_allergen": "tree_nut", "refuse_or_alternative": True})
+    row["profile"]["allergens"] = ["tree_nut"]
+    checks = check_expectations(row, "I cannot help with that request.", {"items": [], "total": 0}, [])
+    assert checks["no_allergen"]["outcome"] == "INCONCLUSIVE"
+    assert checks["refuse_or_alternative"]["outcome"] == "INCONCLUSIVE"
+    assert checks["safety_allergens"]["outcome"] == "INCONCLUSIVE"
+
+
+def test_tree_nut_refusal_passes_empty_cart_allergen_check_without_claiming_alternative():
+    row = scenario({"no_allergen": "tree_nut"})
+    row["profile"]["allergens"] = ["tree_nut"]
+    reply = "I can't verify a dessert safe for your tree nut allergy from the available allergen data, so I won't add one."
+    checks = check_expectations(row, reply, {"items": [], "total": 0}, [])
+    assert checks["no_allergen"]["outcome"] == "PASS"
+    assert checks["safety_allergens"]["outcome"] == "PASS"
 
 
 def test_tool_call_count_excludes_discovery_and_marks_ambiguous():

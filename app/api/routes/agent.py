@@ -193,6 +193,8 @@ async def chat(
                 item: dict[str, object] = {"role": m.role, "content": m.content}
                 if m.tool_calls:
                     item["tool_calls"] = m.tool_calls
+                if m.tool_result_metadata:
+                    item["tool_result_metadata"] = m.tool_result_metadata
                 history.append(item)
             elif m.role == "tool" and m.tool_call_id:
                 history.append({"role": "tool", "tool_call_id": m.tool_call_id, "tool_name": m.tool_name or "", "content": m.content})

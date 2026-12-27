@@ -13,12 +13,13 @@ Scenarios evaluated: 1
 
 ## Metrics
 
-- Behavioral passes / failures: 0 / 1
-- Infrastructure inconclusive / application errors / evaluator setup errors: 0 / 0 / 0
-- Success rate: 0.0% (0/1 behaviorally evaluated scenarios; execution failures excluded)
+- Behavioral passes / failures / inconclusives: 1 / 0 / 0
+- Total inconclusives (behavioral / infrastructure): 0 (0 / 0)
+- Application errors / evaluator setup errors: 0 / 0
+- Success rate: 100.0% (1/1 behaviorally evaluated scenarios; execution failures and inconclusives excluded)
 - Guardrail violations: 0
-- Average identifiable MCP tool calls: 6 (n=1)
-- Average successful chat-request latency: 79.985079 seconds (n=2 requests)
+- Average identifiable MCP tool calls: 5 (n=1)
+- Average successful chat-request latency: 64.893004 seconds (n=2 requests)
 - Average failure latency: None seconds (n=0)
 - API cost: unavailable (application does not expose actual Groq usage)
 
@@ -26,7 +27,7 @@ Scenarios evaluated: 1
 
 | ID | Execution | Behavioral | Turns | Successful chat total (s) | Successful chat requests | Failure latency (s) | MCP calls | Diagnostic |
 |---:|---|---|---:|---:|---:|---:|---:|---|
-| 1 | BEHAVIORAL_FAIL | INCONCLUSIVE | 2 | 159.970159 | 2 | n/a | 6 |    |
+| 1 | BEHAVIORAL_PASS | PASS | 2 | 129.786007 | 2 | n/a | 5 |    |
 
 ## Limitations
 

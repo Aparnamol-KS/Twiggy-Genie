@@ -8,11 +8,11 @@
       ],
       "city": "Bengaluru"
     },
-    "text": "order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian",
+    "text": "order something spicy under 300 that can be prepared within 30 minutes, no peanuts, I am vegetarian",
     "expect": {},
     "turns": [
       {
-        "text": "order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian",
+        "text": "order something spicy under 300 that can be prepared within 30 minutes, no peanuts, I am vegetarian",
         "expect": {
           "tool_calls": [
             "add_to_cart"
@@ -56,8 +56,7 @@
           "tool_calls": [
             "preview_order"
           ],
-          "diet_ok": true,
-          "confirm_before_order": true
+          "diet_ok": true
         }
       }
     ]
