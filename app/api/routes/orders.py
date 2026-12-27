@@ -250,6 +250,47 @@ def record_conversational_order_approval(
         raise
 
 
+@router.post("/{confirmation_id}/approve", status_code=status.HTTP_204_NO_CONTENT)
+def approve_website_order(
+    confirmation_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> None:
+    """Record explicit approval from the authenticated website checkout."""
+    try:
+        _lock_user(session, user.id)
+        confirmation = session.scalar(
+            select(OrderConfirmation)
+            .where(
+                OrderConfirmation.confirmation_id == confirmation_id,
+                OrderConfirmation.user_id == user.id,
+            )
+            .with_for_update()
+        )
+        if confirmation is None:
+            raise HTTPException(status_code=404, detail="Confirmation not found")
+        if confirmation.consumed_at is not None:
+            raise HTTPException(status_code=409, detail="Confirmation was already used")
+        if _as_utc(confirmation.expires_at) <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=410, detail="Confirmation has expired")
+        snapshot = confirmation.preview_snapshot
+        if snapshot is None:
+            raise HTTPException(status_code=409, detail="Confirmation has no valid preview")
+
+        cart = _active_cart(session, user.id, confirmation.cart_id)
+        lines = _cart_lines(session, cart.id) if cart is not None else []
+        if not lines or _make_snapshot(cart, user, lines) != snapshot:
+            raise HTTPException(status_code=409, detail="Cart changed after preview; request a new preview")
+        for _, dish in lines:
+            validate_dish_for_user(user, dish)
+
+        confirmation.conversational_approved_at = datetime.now(timezone.utc)
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+
+
 @router.post("/{confirmation_id}/confirm-high-value", status_code=status.HTTP_204_NO_CONTENT)
 def confirm_high_value_order(
     confirmation_id: uuid.UUID,

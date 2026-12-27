@@ -292,6 +292,12 @@ export function confirmHighValueOrder(token: string, confirmationId: string): Pr
   }))
 }
 
+export function approveWebsiteOrder(token: string, confirmationId: string): Promise<void> {
+  return request(() => apiClient.post<void>(`/api/orders/${confirmationId}/approve`, undefined, {
+    headers: { Authorization: `Bearer ${token}` },
+  }))
+}
+
 export function placeOrder(token: string, confirmationId: string): Promise<OrderResponse> {
   return request(() => apiClient.post<OrderResponse>('/api/orders', { confirmation_id: confirmationId }, {
     headers: { Authorization: `Bearer ${token}` },

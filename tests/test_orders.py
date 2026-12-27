@@ -177,6 +177,59 @@ def test_preview_saves_cart_snapshot_and_returns_confirmation(order_client) -> N
         assert session.scalar(select(func.count()).select_from(CartItem)) == 2
 
 
+def test_website_approval_records_explicit_approval_and_allows_order(order_client) -> None:
+    client, session_factory, token_a, _ = order_client
+    _put_item(client, token_a)
+    preview = _preview(client, token_a)
+
+    approved = client.post(f"/api/orders/{preview['confirmation_id']}/approve", headers=_auth(token_a))
+    placed = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
+
+    assert approved.status_code == 204
+    assert placed.status_code == 201
+    with session_factory() as session:
+        confirmation = session.scalar(select(OrderConfirmation))
+        assert confirmation is not None and confirmation.conversational_approved_at is not None
+
+
+def test_website_approval_rejects_foreign_expired_and_used_confirmations(order_client) -> None:
+    client, session_factory, token_a, token_b = order_client
+    _put_item(client, token_a)
+    preview = _preview(client, token_a)
+
+    foreign = client.post(f"/api/orders/{preview['confirmation_id']}/approve", headers=_auth(token_b))
+    assert foreign.status_code == 404
+
+    with session_factory() as session:
+        confirmation = session.scalar(select(OrderConfirmation))
+        assert confirmation is not None
+        confirmation.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        session.commit()
+    expired = client.post(f"/api/orders/{preview['confirmation_id']}/approve", headers=_auth(token_a))
+    assert expired.status_code == 410
+
+    with session_factory() as session:
+        confirmation = session.scalar(select(OrderConfirmation))
+        assert confirmation is not None
+        confirmation.expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+        confirmation.consumed_at = datetime.now(timezone.utc)
+        session.commit()
+    used = client.post(f"/api/orders/{preview['confirmation_id']}/approve", headers=_auth(token_a))
+    assert used.status_code == 409
+
+
+def test_website_approval_rejects_changed_cart(order_client) -> None:
+    client, _, token_a, _ = order_client
+    _put_item(client, token_a)
+    preview = _preview(client, token_a)
+    _put_item(client, token_a, "D0002", 1)
+
+    response = client.post(f"/api/orders/{preview['confirmation_id']}/approve", headers=_auth(token_a))
+
+    assert response.status_code == 409
+    assert "Cart changed" in response.json()["detail"]
+
+
 def test_order_preview_without_delivery_coordinates_is_unavailable_and_non_mutating(order_client) -> None:
     client, session_factory, token_a, _ = order_client
     _put_item(client, token_a, quantity=2)
@@ -585,6 +638,30 @@ def test_high_value_orders_require_separate_explicit_confirmation(order_client, 
     placed = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
     assert placed.status_code == 201
     assert placed.json()["total_amount"] == 2000.01
+
+
+def test_website_approval_does_not_bypass_high_value_confirmation(order_client) -> None:
+    client, session_factory, token_a, _ = order_client
+    with session_factory() as session:
+        dish = session.get(Dish, "D0001")
+        assert dish is not None
+        dish.price = Decimal("2000.01")
+        session.commit()
+    _put_item(client, token_a, quantity=1)
+    preview = _preview(client, token_a)
+
+    approved = client.post(f"/api/orders/{preview['confirmation_id']}/approve", headers=_auth(token_a))
+    blocked = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
+    high_value_approved = client.post(
+        f"/api/orders/{preview['confirmation_id']}/confirm-high-value", headers=_auth(token_a)
+    )
+    placed = client.post("/api/orders", headers=_auth(token_a), json={"confirmation_id": preview["confirmation_id"]})
+
+    assert approved.status_code == 204
+    assert blocked.status_code == 409
+    assert "high-value" in blocked.json()["detail"]
+    assert high_value_approved.status_code == 204
+    assert placed.status_code == 201
 
 
 def test_order_preview_revalidates_profile_after_cart_add(order_client) -> None:

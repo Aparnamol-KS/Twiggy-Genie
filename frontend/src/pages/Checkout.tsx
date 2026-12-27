@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import {
+  approveWebsiteOrder,
   confirmHighValueOrder,
   getApiErrorMessage,
   getApiErrorStatus,
@@ -62,6 +63,7 @@ export default function Checkout() {
     setError('')
     let placementStarted = false
     try {
+      await approveWebsiteOrder(token, preview.confirmation_id)
       if (preview.total > HIGH_VALUE_THRESHOLD) {
         await confirmHighValueOrder(token, preview.confirmation_id)
       }
